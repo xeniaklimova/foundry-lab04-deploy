@@ -1,0 +1,14 @@
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+*.egg-info/
+build/
+dist/
+.azure/
+.foundry/
+.agentserver/
+*.values.env
+*.log
+artifacts/
+labautomation/lab4/infra/*.json

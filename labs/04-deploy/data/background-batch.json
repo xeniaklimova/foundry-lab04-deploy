@@ -1,0 +1,29 @@
+{
+  "job_id": "support-batch-entitlements-001",
+  "tickets": [
+    {
+      "ticket_id": "T-201",
+      "customer_id": "DEMO-C0317",
+      "day": "Saturday",
+      "description": "Administrator recovery address changed without approval; the owner also found an external administrator added from their account."
+    },
+    {
+      "ticket_id": "T-202",
+      "customer_id": "DEMO-C0941",
+      "day": "Sunday",
+      "description": "Scheduled report rows use import order instead of the saved sort. A manual export has the intended order."
+    },
+    {
+      "ticket_id": "T-203",
+      "customer_id": "DEMO-C0834",
+      "day": "Sunday",
+      "description": "An editor cannot find Rename for a shared dashboard. Card edits and exports complete."
+    },
+    {
+      "ticket_id": "T-204",
+      "customer_id": "DEMO-C0642",
+      "day": "Tuesday",
+      "description": "Every staff account receives HTTP 503 when opening the workspace across office and mobile connections."
+    }
+  ]
+}

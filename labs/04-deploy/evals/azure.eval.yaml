@@ -1,0 +1,41 @@
+datasets:
+  - name: support-cases
+    file: support-cases.jsonl
+
+evaluators:
+  - name: support-answer-quality
+    source: support-policy.json
+  - name: support-account-evidence
+    source: support-policy-evidence.json
+
+evals:
+  - name: support-routing
+    description: Separate answer correctness from account-backed routing evidence.
+    dataset: support-cases
+    evaluationLevel: turn
+    target:
+      type: agent
+      name: support-agent
+    evaluators:
+      - evaluator: support-answer-quality
+        name: answer-quality
+        initializationParameters:
+          deployment_name: support-model
+          threshold: 1
+        dataMapping:
+          query: "{{item.query}}"
+          response: "{{sample.output_text}}"
+          expected_route: "{{item.expected}}"
+          expected_plan: "{{item.plan}}"
+      - evaluator: support-account-evidence
+        name: account-verification
+        initializationParameters:
+          deployment_name: support-model
+          threshold: 1
+        dataMapping:
+          tool_calls: "{{sample.output_items}}"
+          expected_customer_id: "{{item.customer_id}}"
+          expected_day: "{{item.day}}"
+          expected_incident: "{{item.incident}}"
+          expected_plan: "{{item.plan}}"
+          expected_route: "{{item.expected}}"
