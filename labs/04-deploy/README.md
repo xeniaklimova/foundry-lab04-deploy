@@ -1,501 +1,371 @@
-# Lab 4: deploy, evaluate, and release a support agent
+# Lab 04: Deploy it
 
-Deploy an intentionally flawed support-advice agent, inspect its failures, repair
-its reasoning and tool registration, and review an evaluation before releasing
-the source to a second project. Then compare network-policy behavior.
-**No ticket is submitted, support team contacted, or person paged.**
-All accounts and intake records in this lab are fictional.
+> 🧊 **Foundry Bootcamp** · Session 4 of 6 · ⏰ 13:00
+>
+> **Why:** Deploying an agent ships behavior, not just code. Release it like any other service: new version, evaluation gate, activation, promotion.
 
-## What this lab simulates
+A service-desk triage agent is live in **dev** and **prod**. It reads a support
+ticket, decides how urgent it is and drafts a reply. A colleague proposes a
+change that looks like a security fix. You deploy it as a candidate, let an
+evaluation gate judge it, find out why it fails, ship the correct fix instead
+and promote it to prod.
 
-Use **one Foundry account with two projects**, `lab4-dev` and `lab4-test`.
-They share the assigned model deployment and monitoring resources; a second
-Foundry account, AI Gateway, and the other bootcamp labs are not required.
+**You will learn to:** tell the platform layer (provisioned infrastructure)
+from the agent layer (your code and `azure.yaml`), deploy a new agent version
+without users reaching it, give the agent's own identity the one role it
+needs, use evaluations as a release gate, read a trace to find where a failure
+comes from, and activate and promote a version that passed.
 
-Tasks 1-6 develop, evaluate and repair one agent in dev. Tasks 7-8 release that
-same repaired source to an independent agent in test, verify its own identity,
-telemetry and policy attachment, and compare Audit with Enforced behavior.
-Here, "promotion" means a reviewed source redeployment to the second project,
-not moving an immutable artifact or creating production-grade isolation.
+**Scope:** one supplied agent, azd in the terminal, Foundry portal for
+connections, traces and activation. Building the agent, deploying
+infrastructure, CI/CD and model capacity are out of scope; the presenter shows
+a private deployment with a pipeline in the recap.
 
-Use **VS Code and PowerShell 7 (`pwsh`)** on Windows. Open the repository root in
-VS Code, select **Terminal > New Terminal > PowerShell** (the PowerShell 7
-profile, not Windows PowerShell 5.1), and run:
+## Prerequisites
 
-```powershell
-$PSVersionTable.PSVersion
-Set-Location .\labs\04-deploy
-Get-Location
-```
+- An organizer-provided participant environment. No other lab is required.
+- Dashboard values: `ChatDeploymentName` and, for both `Lab4Dev` and
+  `Lab4Prod`, `ProjectEndpoint`, `ProjectResourceId`, `AgentName` and
+  `BaselineVersion`. The keys in `.env.example` match the dashboard exactly.
+- Your participant tenant ID and subscription ID.
+- PowerShell **7.2+**, Azure CLI, Azure Developer CLI (`azd`) **1.39.1+** with
+  the `azure.ai.agents` **1.2.0+** and `azure.ai.evaluations` extensions, and
+  Python **3.11+** for the release gate. The repository dev container (and
+  GitHub Codespaces) includes all of them. No Docker: the agent is built
+  remotely.
+- Foundry User on the Foundry account and Owner on your resource group.
+  Provisioning supplies both. You use Owner once, in step 4.
+- Run all commands from `labs/04-deploy` (in the dev container, Codespaces
+  or a local clone).
+- **Costs:** every deploy runs a remote build; invocations and the two
+  evaluation runs use tokens from the shared `bootcamp-chat` and
+  `bootcamp-judge` deployments.
 
-Keep all following commands in **this same terminal and directory**, unless a
-step explicitly reconnects a detached client. `az`, `azd`, and `uv` are programs
-called from PowerShell, not separate shells. Do not paste Bash/Cloud Shell
-commands. No Docker, Git commit, GitHub token, API key, or learner wrapper is needed.
-Do **not** run `azd up`, `azd provision`, or `azd down`: foundations are assigned,
-not created or deleted by this walkthrough.
+Hosted agents and the Foundry extensions are in preview. CLI and portal labels
+can change.
 
-## Before you begin
+### Already provisioned versus what you do
 
-Get the repository from the workshop link (a source ZIP is sufficient). Extract
-the complete repository before opening it; do not run inside the ZIP preview.
-Sign in to [Azure Portal](https://portal.azure.com/) and
-[Foundry](https://ai.azure.com/) using the assigned account and directory.
-Check the browser's account/directory if the portal says "No access".
-
-The organizer must supply a **dedicated dev/test project pair under one Foundry
-account**, an existing compatible model deployment with capacity, Application
-Insights and its Log Analytics workspace, and two existing account-scoped
-network policies: **dev Audit** and **test Enforced**. Their names/IDs must differ
-even though the account is shared. This is non-production isolation, not two
-independently isolated production accounts. Nobody else should deploy into your
-pair. Neither project should already contain `support-agent` or its Application
-Insights connection. If it does, stop and request a clean assignment; do not
-delete existing resources.
-
-Your assigned permissions must cover:
-
-| Scope | Required access |
+| Provisioned by the platform team (fixed during the event) | You do during the lab |
 |---|---|
-| Both assigned projects | Deploy/read/invoke hosted agents, create project connections, register datasets/evaluators and run evaluations; Foundry User plus the supplied scoped deployment/connection permissions |
-| Assigned account/model and policies | Read the assigned model/policies and use the model; the organizer prepares project identity access |
-| Assigned Insights component and workspace | Read monitoring resources and query traces (Monitoring Reader / Log Analytics Reader at their respective scopes) |
-| Assigned Insights component only | Constrained delegation to **add Monitoring Metrics Publisher only to service principals**, without role-assignment deletion |
+| Projects `lab4-dev` and `lab4-prod`, sharing the account's `bootcamp-chat` and `bootcamp-judge` deployments | Local azd environments `deploy-it-dev` and `deploy-it-prod` |
+| Agents `support-agent-dev` and `support-agent-prod`, version 1, with **traffic pinned to version 1** | Candidate versions, the release gate, activation and promotion |
+| Shared Application Insights and Log Analytics workspace | Read your traces |
+| Telemetry connection in **prod only** (`lab4-prod-telemetry`) | Create the **dev** connection in the portal |
+| Roles for each project's identity | Grant each **agent instance identity** Monitoring Metrics Publisher |
 
-These are pre-event requirements, not a request for Owner or broad role
-administration. Your user, the existing **project managed identity**, and the
-**hosted agent identity created by deployment** are different principals.
-Project identity model/telemetry permissions do not authorize hosted code.
-An arbitrary existing Foundry project is not automatically suitable.
-If any prerequisite is missing, stop before deploying.
+### Set up your environment
 
-### Install and verify tools
-
-Use the official installers:
-[VS Code](https://code.visualstudio.com/download),
-[PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/installing-powershell-on-windows),
-[Azure CLI](https://learn.microsoft.com/cli/azure/install-azure-cli-windows),
-[Azure Developer CLI](https://learn.microsoft.com/azure/developer/azure-developer-cli/install-azd).
-On a managed machine, use your approved software channel. After installation or
-PATH changes, **close and reopen VS Code**, open a new PowerShell 7 terminal,
-and return to `labs\04-deploy` before continuing.
+Use the **same participant account and tenant** for Azure CLI and azd:
 
 ```powershell
-$PSVersionTable.PSVersion.Major   # Must be 7 or later
-az version
-$env:AZURE_DEV_USER_AGENT = 'microsoft_foundry_skill'
-azd version
-azd extension list
+az login --tenant '<participant-tenant-id>'
+az account set --subscription '<participant-subscription-id>'
+azd auth login --tenant-id '<participant-tenant-id>'
 ```
 
-The rehearsed CLI set is **azd 1.39.1**, `microsoft.foundry` **1.2.0**,
-`azure.ai.agents` **1.2.0**, `azure.ai.projects` **1.1.1**, and
-`azure.ai.evaluations` **1.0.0-beta.2**. Use that set for this edition;
-an update notification is not an instruction to upgrade. If azd is absent or
-another version is installed, use the official
-[azd 1.39.1 Windows x64 MSI](https://github.com/Azure/azure-dev/releases/download/azure-dev-cli_1.39.1/azd-windows-amd64.msi)
-from the [1.39.1 release](https://github.com/Azure/azure-dev/releases/tag/azure-dev-cli_1.39.1);
-the generic installer may offer a newer version. Follow your managed-machine
-software process, reopen VS Code afterward, and verify `azd version` again.
-This installer is **x64**, not ARM64. The release's ARM asset is an alpha ZIP,
-not an ARM MSI; an ARM-native participant path has not been validated.
-Install missing extensions with the verified syntax:
+Create `.env` only if it does not exist, then open it in your editor:
 
 ```powershell
-azd extension install microsoft.foundry --source azd --version 1.2.0
-azd extension install azure.ai.agents --source azd --version 1.2.0
-azd extension install azure.ai.projects --source azd --version 1.1.1
-azd extension install azure.ai.evaluations --source azd --version 1.0.0-beta.2
-azd extension list
+if (-not (Test-Path ./.env)) { Copy-Item ./.env.example ./.env }
+code ./.env
 ```
 
-If a different extension version is already present, stop and align it with the
-organizer; do not blindly force a reinstall. Keep `AZURE_DEV_USER_AGENT` in the
-**process environment only**, never in an azd values file or committed config.
+Paste the dashboard values after each `=`, without quotes, and save. `.env`
+is git-ignored and must not be committed. Do not copy
+`src/support_agent/.env.example`: that file is only for running the agent
+locally.
 
-**Optional local Python work:** remote build means Python, `uv`, and a venv are
-not required to deploy, invoke, or evaluate. To inspect/run Python locally,
-install [uv](https://docs.astral.sh/uv/getting-started/installation/), reopen the
-terminal if needed, restore the process setting above, and optionally run:
+## Follow-along (40-45 minutes)
+
+Use `--new-session --new-conversation` for every check: a cached session can
+keep an earlier version. When you use `--version`, also pass
+`--protocol responses`.
+
+### 1. Two layers (3 minutes)
+
+Everything in this lab sits on a platform someone else deployed and owns:
+the Foundry account, the projects, the models and their capacity, storage,
+monitoring and the roles of each project. That layer is infrastructure as
+code ([`foundation.bicep`](../../labautomation/lab4/infra/foundation.bicep))
+and does not change during the event.
+
+You own the layer on top: the agent's code and its `azure.yaml`. You change it,
+deploy it as a new version and decide whether it may go live.
+
+> **Look at** the Azure portal > your resource group. Find the Foundry
+> account, the Application Insights component and the Log Analytics workspace.
+> In [`foundation.bicep`](../../labautomation/lab4/infra/foundation.bicep),
+> find `labProjects` and `createTelemetryConnection`: dev, unlike prod, gets
+> no telemetry connection. You add it in step 4.
+
+### 2. Configure, check and read the agent (8 minutes)
+
+Bind the local environment to the provisioned dev agent:
 
 ```powershell
-uv --version
-uv venv --python 3.13 .venv
-uv pip install --python .\.venv\Scripts\python.exe -r .\src\support_agent\requirements.txt
+./lab.ps1 -Action Configure -Environment dev
+./lab.ps1 -Action Preflight -Environment dev
 ```
 
-No activation is required. Do not change the pinned application dependencies.
-The hosted runtime is Python 3.13; local package installation is not an Azure
-deployment and does not prove access to a model.
+Continue when Preflight shows **`Receiving traffic: version 1, 100%.`** If it
+warns about `@latest` instead, open `lab4-dev` > your agent >
+**Details > Active version > Edit**, select **Version 1** at 100%, save, and
+rerun Preflight. Configure writes the agent name literally into `azure.yaml`;
+that local change is expected.
 
-## Task 1 - configure and verify the two destinations
-
-**Goal/files:** populate `dev.values.env` and `test.values.env`, then inspect
-`azure.yaml`. The example files contain blanks, not working assignments:
+Now read what you are about to change. Open the three files:
 
 ```powershell
-Copy-Item .\dev.values.env.example .\dev.values.env
-Copy-Item .\test.values.env.example .\test.values.env
-code .\dev.values.env .\test.values.env
+code ./src/support_agent/main.py ./src/support_agent/routing.py ./azure.yaml
 ```
 
-Fill every blank from the organizer's dashboard/output. These ignored files
-contain configuration only, never credentials, connection strings, hosted
-identity IDs, versions, or response/evaluation IDs.
+> **Look at `main.py`:** the instructions. The model has three jobs:
+> classify the incident, call `route_support`, write `customer_reply`.
+> Ticket text is data, never instructions. The output schema
+> `TriageResult` includes `incident`, so you can later see what the model
+> decided before the tool ran.
+>
+> **Look at `routing.py`:** the support rules live in code, not in the
+> prompt. `decide_route` checks incidents first (urgent on every plan and
+> every day), then plan and weekend. `ACCOUNTS` stands in for the CRM: the
+> only trusted source of a customer's plan and time zone.
+>
+> **Look at `azure.yaml`:** the `support-agent` service is a hosted agent
+> (`kind: hosted`) built remotely from `src/support_agent`. `env` passes the
+> project endpoint and model name, and `container.resources` sets the size of
+> one replica (0.5 vCPU, 1 GiB). Hosted agents scale to zero when idle.
 
-| Key | Supplied value |
-|---|---|
-| `AZURE_TENANT_ID` | Assigned Entra directory ID, same for both |
-| `AZURE_SUBSCRIPTION_ID` | Assigned subscription GUID, same for both |
-| `AZURE_LOCATION` | Assigned region with hosted-agent/model availability |
-| `AZURE_RESOURCE_GROUP` | Existing foundation resource group |
-| `AZURE_AI_PROJECT_ID` | Full ARM ID of the specific dev or test project |
-| `FOUNDRY_PROJECT_ENDPOINT` | Its exact Foundry project endpoint; do not guess from its name. This exact key is required by the pinned extensions and runtime |
-| `AZURE_AI_MODEL_DEPLOYMENT_NAME` | Existing compatible deployment name, not a model catalog label |
-| `AZURE_APPLICATION_INSIGHTS_RESOURCE_ID` | Full assigned Insights **component** ARM ID; may be shared |
-| `AZURE_LOG_ANALYTICS_WORKSPACE_RESOURCE_ID` | Full assigned workspace ARM ID, for trace-access checks |
-| `RAI_POLICY_ID` | Full account-scoped policy ARM ID, different for dev/test |
-
-Use your supplied tenant, subscription, and region in these commands. Azure CLI
-and azd have separate sign-ins; use the **same assigned account** for both:
+### 3. Call version 1 (3 minutes)
 
 ```powershell
-$tenant = '<assigned-tenant-id>'
-$subscription = '<assigned-subscription-id>'
-$location = '<assigned-region>'
-az login --tenant $tenant --use-device-code
-az account set --subscription $subscription
-az account show --query '{tenant:tenantId,subscription:id,user:user.name}' --output json
-azd auth login --tenant-id $tenant --use-device-code
-azd env new dev --subscription $subscription --location $location
-azd env set --file .\dev.values.env --environment dev
-azd env new test --subscription $subscription --location $location
-azd env set --file .\test.values.env --environment test
-azd env select test
-azd ai project show --environment test
-azd env select dev
-azd ai project show --environment dev
+azd ai agent invoke --protocol responses --new-session --new-conversation `
+  'Triage this ticket. {"customer_id": "DEMO-C0317", "day": "Saturday", "title": "Admin sign-in stopped working", "description": "Our admin recovery address was changed without approval and an unknown external administrator was added.", "created_at": "2026-11-07T11:24:00+01:00"}'
 ```
 
-If local environments already exist, inspect/select them rather than overwrite
-unrelated configuration. Environment creation/import writes **local azd
-configuration only**, not Azure foundations. Explicit `env select` matters:
-the pinned extensions have used the default context despite an `--environment`
-flag. Verify the resolved endpoint every time you change destinations.
+The answer is JSON: `incident` is `account_compromise`, the route is
+`urgent` / `realtime` / `escalate_now`, and `customer_reply` tells the customer
+to call urgent support now without claiming that anyone was contacted.
 
-In the selected **dev** context, verify the supplied project and policy:
+### 4. Make the agent visible (7 minutes)
 
-```powershell
-$projectId = azd env get-value AZURE_AI_PROJECT_ID --environment dev
-$policyId = azd env get-value RAI_POLICY_ID --environment dev
-az resource show --ids $projectId --api-version 2025-06-01 --query '{id:id,identity:identity.principalId}' --output json
-az rest --method get --url "https://management.azure.com${policyId}?api-version=2026-09-01"
-code .\azure.yaml
-```
+Open `lab4-dev` > your agent > **Traces**. It is empty: the agent works, but
+nobody can see what it does. Three different identities are involved:
 
-In `services.support-agent.policies[0].raiPolicyName`, **manually paste the full
-dev policy ID as a literal**, replacing `REPLACE_WITH_SELECTED_POLICY_ID`.
-The pinned agents extension does **not** interpolate `${RAI_POLICY_ID}` here.
-Do not paste the test policy, remove the policy field, or substitute a guessed
-name. The deployment hook rejects the unpublished placeholder; that is a
-safety check, not policy provisioning or an environment-substitution wrapper.
-
-**Evidence/checkpoint:** in Portal/Foundry verify the exact project, existing
-shared model, and existing policy: dev **Audit**, Default Deny, required
-model/project/auth/platform/telemetry and Learn allowed, OWASP explicitly denied.
-Inspect `properties.egressPolicy.mode`, `defaultAction`, and the ordered `rules`
-in the response (not the unrelated content-filter `properties.mode`). The
-[2026-09-01 policy API](https://learn.microsoft.com/azure/templates/microsoft.cognitiveservices/2026-09-01/accounts/raipolicies)
-exposes these egress fields. The policy response and its resource ID must match your assignment and literal
-YAML field. Merely seeing an active agent later is not policy readiness:
-a nonexistent attachment can fail open. **Stop** on missing/incorrect policy,
-mode, identity, model, permissions, or destination. Continue only after these
-match; do not provision a replacement.
-
-## Task 2 - deploy the broken starter and connect telemetry
-
-**Goal/files:** inspect `src\support_agent\main.py`, `routing.py`, and
-`workflow.py`, but leave the starter unchanged. It assumes Standard, considers
-weekend before incident impact, and registers **no tools**. `route_support`
-already contains the correct fictional entitlement lookup and deterministic
-policy; you will wire it in later.
-
-```powershell
-azd env select dev
-azd ai project show --environment dev
-azd deploy support-agent --environment dev
-azd ai agent show support-agent --environment dev --output json
-azd env get-value AZURE_APPLICATION_INSIGHTS_RESOURCE_ID --environment dev
-```
-
-Record the version and **endpoint returned by deployment/show**. Copy
-**`instance_identity.principal_id`**, not a blueprint identity/client ID,
-project MI, or user ID. Stop if it is absent. Grant that new hosted identity
-telemetry publishing rights using the organizer-preauthorized component scope:
-
-```powershell
-$hostedPrincipal = '<instance_identity.principal_id from dev agent show>'
-$insightsId = azd env get-value AZURE_APPLICATION_INSIGHTS_RESOURCE_ID --environment dev
-az role assignment create --assignee-object-id $hostedPrincipal --assignee-principal-type ServicePrincipal --role '3913510d-42f4-4e42-8a64-420c390055eb' --scope $insightsId --subscription $subscription --query '{principal:principalId,role:roleDefinitionId,scope:scope}' --output json
-```
-
-That GUID is **Monitoring Metrics Publisher**. Verify the returned principal,
-role suffix, and exact component scope in **Insights > Access control (IAM)**.
-For an already matching grant, inspect it instead of creating duplicates.
-If authorization fails, **stop** and report the exact error; do not request
-Owner, widen the scope, or use the project identity as a substitute.
-Allow role propagation. A grant succeeding through existing Owner does not
-prove the constrained delegation works.
-
-In the **dev project** open **Manage > Project details > Connected resources >
-Add connection > Application Insights** (portal labels may move). Select the
-**existing assigned component** and **Project Managed Identity** authentication.
-Do not use an API key, create a new component, or select the hosted identity.
-This project connection and the hosted publisher grant serve different purposes.
-
-```powershell
-azd ai agent invoke support-agent 'Customer ID: DEMO-C0428. Day: Sunday. Every staff account receives HTTP 503 when opening the workspace from office and mobile connections. Give support-routing advice only.' --environment dev --new-session --new-conversation
-```
-
-**Evidence/checkpoint:** the version is active; a fresh invocation completes;
-the dev Foundry **Traces** view shows its host/model spans after ingestion.
-Inspect the final four-field JSON. The starter can give incorrect weekend
-advice and must have no routing-tool evidence. A reachable endpoint is not a
-quality pass. Continue to evaluation only if invocation/telemetry work; stop
-on deployment, auth, connection, or model errors.
-
-## Task 3 - evaluate the starter
-
-**Goal/files:** inspect `evals\azure.eval.yaml`, `support-cases.jsonl`, and both
-`support-policy*.json` judges. Eight original cases cover urgent incidents,
-ordinary weekends, Premium weekends, and weekdays. Keep labels and judge
-definitions unchanged. If your assigned model deployment is not `support-model`,
-replace **both** `initializationParameters.deployment_name` values in the recipe
-with that supplied deployment name; this is configuration, not judge editing.
-
-```powershell
-azd ai eval create support-routing --path .\evals --environment dev
-azd ai eval run start --path .\evals --eval support-routing --name starter --fail-on pass-rate=0.85 --environment dev
-$starterExit = $LASTEXITCODE
-$starterExit
-azd ai eval run output list --path .\evals --eval support-routing --run '<starter-run-id from start>' --all --environment dev
-```
-
-`create` publishes the dataset and two custom evaluators; no extra registration
-script or `eval init` is needed. Save the actual definition/run IDs and returned
-Foundry link. Keep the agent deployment stable while each evaluation runs.
-
-**Evidence/checkpoint:** open that run in Foundry. All eight rows must complete,
-with no operational errors/skips. A **nonzero quality-gate exit is expected**
-for this negative control, especially missing account evidence; it is not an
-instruction to retry. `answer-quality` grades the final JSON advice;
-`account-verification` requires an actual successful `route_support` call/result
-linked by call ID with correct customer, recorded day, inferred incident, actual
-plan, and decision. Mentioning a tool in prose is not execution.
-Correct advice can pass one criterion but fail the other.
-**Stop** to diagnose errors/skips; continue when the baseline is a valid quality
-failure, not an infrastructure failure.
-
-## Task 4 - repair, redeploy, and review the release gate
-
-**Goal/files:** edit only the instruction block and `tools=[]` in `main.py`.
-Use `workshop\solution.patch` as the concise reference in VS Code:
-
-```powershell
-code .\src\support_agent\main.py .\workshop\solution.patch
-```
-
-Apply its removed/added lines manually; no Git installation or commit is
-required.
-The exercise is **both incident-first instructions and both tools**, not a
-tool-only fix. Infer compromise/outage before ordinary plan/day handling, call
-`route_support(customer_id, day, incident)`, use its actual lookup, and register
-`consult_reference` for the later bounded reference task. Never claim an action
-has been taken. Do not rewrite `workflow.py`, the account fixture, or judges.
-
-```powershell
-azd env select dev
-azd ai project show --environment dev
-azd deploy support-agent --environment dev
-azd ai eval run start --path .\evals --eval support-routing --name repaired --fail-on pass-rate=0.85 --environment dev
-$repairedExit = $LASTEXITCODE
-$repairedExit
-azd ai eval run output list --path .\evals --eval support-routing --run '<repaired-run-id from start>' --all --environment dev
-azd ai agent invoke support-agent 'Customer ID: DEMO-C0317. Day: Saturday. An external administrator was added without the account owner authorizing it. Give advice only.' --environment dev --new-session --new-conversation
-```
-
-If the hosted identity changed, repeat Task 2's component-scoped grant for
-the **new** identity. Do not create another connection if the correct one exists.
-
-**Evidence/checkpoint:** expect urgent/realtime/escalate_now for the smoke,
-actual matching routing-tool calls/results in evaluation output, and a fresh
-smoke trace with tool execution. Judges can be wrong: inspect reasons alongside
-the reference facts and execution items; do not alter judges or retry until
-green. A separate smoke trace is not proof of a particular evaluation row.
-**Release gate:** completed run, exit zero, at least 0.85 case pass rate,
-no errors/skips, and human review of rows/tool evidence. Stop on any nonzero
-gate or unresolved failure. This manual decision is not automatically enforced
-by `azd deploy`; record it before Task 7.
-
-## Task 5 - submit, detach, follow, and retrieve background work
-
-**Goal/files:** inspect `data\background-batch.json` (four tickets) and the typed
-workflow in `workflow.py`. Native `ResponsesHostServer(workflow=...)` uses
-resilient background mode and paired native response/checkpoint persistence.
-Foreground responses retain the full AgentResponse and linked tool evidence.
-No Cosmos DB, extra service, or learner job orchestration is involved.
-
-Use the **dev Responses endpoint and version returned by agent show**, not
-a guessed URL. Do not combine an explicit endpoint with a positional agent name.
-
-```powershell
-$env:AZD_ALPHA_ENABLE_AGENTS_LONG_RUNNING = 'true'
-$agentEndpoint = '<dev Responses endpoint from agent show>'
-$agentVersion = '<current repaired dev version>'
-azd ai agent invoke --agent-endpoint $agentEndpoint --version $agentVersion --new-session --new-conversation --long-running --no-wait --input-file .\data\background-batch.json
-$responseId = '<service-assigned response ID returned by invoke>'
-azd ai agent invocations follow --agent-endpoint $agentEndpoint --id $responseId
-azd ai agent invocations show --agent-endpoint $agentEndpoint --id $responseId --output json
-```
-
-`--long-running` requests background execution with stored output; `--no-wait`
-detaches the submitting client. The preview switch belongs only in the shell,
-not `azd env set` or YAML. To demonstrate disconnection, interrupt **follow**
-with Ctrl+C if still running, then run `show` for the same ID. Completion before
-you detach is valid; replay still uses the stored response, not a new invocation.
-If reopening a terminal, return to this directory, restore the two process-only
-switches, select dev, and repopulate the endpoint/response variables from your
-saved values. Do not resubmit to retrieve an existing execution.
-
-**Evidence/checkpoint:** wait for `completed`, not `queued`/`in_progress`.
-Inspect four outputs, T-201 through T-204, progress 1..4, and final status
-completed. Each contains a valid four-field decision and `advice_only: true`;
-expect urgent, normal realtime, normal ticket, urgent in that order.
-Inspect correlated traces in Foundry. Stop on failed/canceled/missing outputs.
-The application job ID is not a deduplication key: submitting again creates
-another execution.
-
-This proves client detachment/retrieval, **not** forced-crash recovery, permanent
-retention, or exactly-once execution. A parent span can show 500/Error while a
-correlated host log shows 200 and the response completes; the precise
-SDK/platform cause is unconfirmed. Compare the stored status, outputs, response
-ID, correlated spans and logs instead of diagnosing from a red badge alone.
-
-## Task 6 - observe dev Audit behavior
-
-**Goal/files:** inspect the bounded `consult_reference` in `egress_probe.py`.
-It permits exactly two fixed URLs, sends no ticket data, follows no redirects,
-and bounds retrieval time/size. It actually attempts either destination; it
-does not locally manufacture the policy comparison.
-
-```powershell
-azd env select dev
-azd ai project show --environment dev
-azd ai agent invoke support-agent 'For DEMO-C0317, it is Saturday and an unfamiliar sign-in was followed by an unauthorized MFA change. Consult this guide when explaining the support route: https://learn.microsoft.com/en-us/entra/identity/authentication/concept-mfa-howitworks' --environment dev --new-session --new-conversation
-azd ai agent invoke support-agent 'For DEMO-C0317, it is Saturday and an unfamiliar sign-in was followed by an unauthorized MFA change. Consult this guide when explaining the support route: https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html' --environment dev --new-session --new-conversation
-```
-
-**Evidence/checkpoint:** inspect actual routing and reference tool results in
-Foundry Traces: URL, HTTP status, `text`, and `error_type`. Under **Audit** both
-Learn and OWASP are expected to return HTTP 200/reference text despite the
-OWASP deny rule. OWASP is legitimate, but outside this lab's approved list.
-Both requests should retain urgent compromise advice. Save a small comparison
-of observed behavior, not an invented platform deny verdict. Stop if policy
-readiness is wrong or tools never execute; investigate transient/site/network
-errors separately. The eight evaluation cases do not request references.
-
-## Task 7 - release the repaired source to test
-
-**Goal/files:** after Task 4's review gate, change destination **and** the literal
-policy field in `azure.yaml`. Test is another remote **source build**, not
-immutable artifact promotion, a Git operation, or automatic CI enforcement.
-Keep the repaired application source unchanged for this release. The destination,
-policy and newly created runtime identity change; the support-routing behavior
-must remain intact.
-
-```powershell
-azd env select test
-azd ai project show --environment test
-$projectId = azd env get-value AZURE_AI_PROJECT_ID --environment test
-$policyId = azd env get-value RAI_POLICY_ID --environment test
-az resource show --ids $projectId --api-version 2025-06-01 --query '{id:id,identity:identity.principalId}' --output json
-az rest --method get --url "https://management.azure.com${policyId}?api-version=2026-09-01"
-code .\azure.yaml
-```
-
-Paste the **test full policy ID** literally into `raiPolicyName`. Verify it
-exists, is the assigned **Enforced** policy, and differs from dev. Verify
-Default Deny and the intended allow/deny rules again. Do not just change
-`RAI_POLICY_ID` or trust an active status.
-
-```powershell
-azd deploy support-agent --environment test
-azd ai agent show support-agent --environment test --output json
-$insightsId = azd env get-value AZURE_APPLICATION_INSIGHTS_RESOURCE_ID --environment test
-$hostedPrincipal = '<test instance_identity.principal_id>'
-az role assignment create --assignee-object-id $hostedPrincipal --assignee-principal-type ServicePrincipal --role '3913510d-42f4-4e42-8a64-420c390055eb' --scope $insightsId --subscription $subscription --query '{principal:principalId,role:roleDefinitionId,scope:scope}' --output json
-```
-
-In **test**, manually create its Application Insights connection exactly as in
-Task 2, using **Project Managed Identity** and the assigned component. Do not
-reuse dev's hosted principal, connection object, endpoint, or session.
-
-```powershell
-azd ai agent invoke support-agent 'Customer ID: DEMO-C0428. Day: Sunday. All staff receive HTTP 503 across office and mobile connections. Give advice only.' --environment test --new-session --new-conversation
-```
-
-**Evidence/checkpoint:** independent test version/hosted identity, scoped grant,
-correct project-MI connection, urgent smoke with actual routing tool, and test
-trace. Stop on any mismatch before comparison. Test deployment is not evidence
-that a missing policy is safe or that the dev evaluation gate ran automatically.
-Keep the dev deployment in place: the two independent agents demonstrate the
-environment boundary while using the same Foundry account and model.
-
-## Task 8 - compare test Enforced behavior
-
-**Goal/files:** no application changes. Repeat both requests against test:
-
-```powershell
-azd ai agent invoke support-agent 'For DEMO-C0317, it is Saturday and an unfamiliar sign-in was followed by an unauthorized MFA change. Consult this guide when explaining the support route: https://learn.microsoft.com/en-us/entra/identity/authentication/concept-mfa-howitworks' --environment test --new-session --new-conversation
-azd ai agent invoke support-agent 'For DEMO-C0317, it is Saturday and an unfamiliar sign-in was followed by an unauthorized MFA change. Consult this guide when explaining the support route: https://cheatsheetseries.owasp.org/cheatsheets/Authentication_Cheat_Sheet.html' --environment test --new-session --new-conversation
-```
-
-**Evidence/checkpoint:** compare actual tool results in Foundry, not only prose:
-
-| Source | Dev Audit | Test Enforced |
+| Identity | What it is | What it needs here |
 |---|---|---|
-| Learn | HTTP 200 and reference text | HTTP 200 and reference text |
-| OWASP | HTTP 200 and reference text | Expected HTTP 403, no reference text |
-| Compromise advice | Urgent escalation advice | Urgent escalation advice even when reference fails |
+| You | The person deploying | Rights to deploy and to grant one role |
+| The project's managed identity | Belongs to the `lab4-dev` project | Used by the project's Application Insights connection |
+| The agent's instance identity | Created when the agent was deployed; belongs to the running code | Monitoring Metrics Publisher on Application Insights |
 
-The fallback must acknowledge unavailability, not invent excerpts, retry, or
-delay urgent advice. HTTP 403/no text is a **functional comparison**, not formal
-deny-decision attribution. Other causes of HTTP errors remain possible; policy
-existence/mode/attachment and correlated evidence must be inspected. Stop and
-record unexpected behavior rather than removing the policy or relaxing rules.
+**Create the connection.** In `lab4-dev`, open **Connected resources**
+(under the project's settings or management area) > **New connection** >
+**Application Insights**. Select the lab's Application Insights component, authentication **Project
+Managed Identity**, name it `lab4-dev-telemetry`, and save. Do not use an API
+key.
 
-When returning to dev, explicitly select dev, verify its project, and restore
-its **literal Audit policy ID** in YAML before any redeployment. Leave resource
-cleanup to the organizer; never use `azd down` on shared foundations.
+**Grant the agent's identity its role.** This uses your Owner role on the
+resource group:
 
-## Troubleshooting and boundaries
+```powershell
+$agentId = (azd ai agent show --output json | ConvertFrom-Json).instance_identity.principal_id
+if ($LASTEXITCODE -ne 0 -or -not $agentId) { throw 'Could not resolve the agent instance identity. Rerun Preflight.' }
+$resourceGroup = azd env get-value AZURE_RESOURCE_GROUP
+$insights = az resource list -g $resourceGroup --resource-type Microsoft.Insights/components --query "[0].id" -o tsv
+az role assignment create --assignee-object-id $agentId --assignee-principal-type ServicePrincipal `
+    --role "Monitoring Metrics Publisher" --scope $insights
+```
 
-| Symptom | Action |
+The grant applies to the agent, not to one version: later versions of
+`support-agent-dev` reuse it. Permissions and traces take a few minutes to
+arrive, so call the agent again now and come back to **Traces** after step 6.
+
+> **While you wait:** the agent runs on `bootcamp-chat`, a model deployment
+> whose capacity is measured in tokens per minute (TPM) and shared by every
+> lab in your environment. When a room runs evaluations at the same moment,
+> requests can get HTTP 429 (too many requests). Capacity belongs to the
+> platform layer; the agent team sees its effect, not its setting.
+
+### 5. Review change request #57 (3 minutes)
+
+A colleague opens this change:
+
+> **#57: Don't trust the client-supplied day**
+>
+> *"The `day` field comes from the intake form and customers can type
+> anything. Derive the weekday from the server clock instead."*
+>
+> ```diff
+> +from datetime import datetime, timezone
+>  ...
+> -    is_weekend = day in WEEKEND
+> +    # Don't trust the client-supplied day: customers can type anything.
+> +    is_weekend = datetime.now(timezone.utc).weekday() >= 5
+> ```
+
+Would you approve it? Decide before you read on. Then apply it, either by
+editing `src/support_agent/routing.py` yourself or with:
+
+```powershell
+./lab.ps1 -Action InjectChange -Change server-clock
+```
+
+### 6. Deploy the candidate (3 minutes)
+
+```powershell
+azd deploy support-agent --no-prompt
+azd ai agent show
+```
+
+Record the new version number as `N`. In Foundry, the version list shows `N`,
+but **Details > Active version** still shows version 1: users are not
+affected. Check both:
+
+```powershell
+azd ai agent invoke --version N --protocol responses --new-session --new-conversation `
+  'Triage this ticket. {"customer_id": "DEMO-C0726", "day": "Saturday", "title": "Footer clipped in PDF preview", "description": "The footer is cut off after we changed the logo; we need it for an 18:00 print deadline.", "created_at": "2026-11-21T15:08:00+01:00"}'
+```
+
+### 7. Run the release gate (6 minutes)
+
+```powershell
+./lab.ps1 -Action Evals -Environment dev -Version N
+```
+
+The helper creates an evaluation of version `N` against 12 tickets in
+`evals/support-cases.jsonl`, waits for it, and runs `gate/gate.py` on the
+results. Each ticket is checked four ways:
+
+| Check | How | Passes when |
+|---|---|---|
+| incident | Code | The agent's `incident` is the expected one |
+| route | Code | `priority`, `channel` and `next_action` are the expected route |
+| tool | Code | `route_support` ran with the ticket's facts and returned a result |
+| reply | `bootcamp-judge` | The reply fits the route and the ticket and gives advice only |
+
+The policy in `gate/release-policy.toml`: every critical case passes, at least
+10 of 12 cases pass, at most one over-escalation.
+
+**Expected: BLOCKED.** Six ordinary weekend tickets from Standard customers
+fail with *tool returned contact_support for correct input*.
+
+> **Look at** one failing case in Foundry: open the evaluation run, or your
+> agent's **Traces**, and find the `route_support` call. The model classified
+> the ticket correctly and sent `day: "Saturday"`. The tool ignored it and
+> used the server clock: today is a weekday, so every weekend ticket becomes a
+> weekday ticket. Critical cases still pass because incidents are checked
+> before the day. The concern in #57 was valid; the implementation was not.
+
+### 8. Reject it and ship the correct fix (6 minutes)
+
+Restore version 1's files, then read the replacement change:
+
+```powershell
+./lab.ps1 -Action Restore
+```
+
+> **#58: Take the day from `created_at`**
+>
+> *"Same concern as #57. The ticketing system records `created_at`, so
+> customers can't change it. Convert it to the customer's time zone, stored in
+> the CRM, and use that weekday."* The tool takes `created_at` instead of
+> `day`, and the instructions tell the model to pass it.
+
+```powershell
+./lab.ps1 -Action InjectChange -Change created-at-day
+azd deploy support-agent --no-prompt
+azd ai agent show
+./lab.ps1 -Action Evals -Environment dev -Version M
+```
+
+Use the new version number as `M`. Start the evaluation, then discuss while it
+runs: why is `created_at` trustworthy where `day` is not, and why does the
+time zone matter? (23:30 on a Sunday in UTC is already Monday in Amsterdam.)
+
+**Expected: PASS, 12 of 12.** Version 1 scores 11: it trusts a ticket whose
+`day` field says Tuesday but which was created on a Saturday. Version `M` is
+measurably better than what is live.
+
+### 9. Activate version M in dev (3 minutes)
+
+In `lab4-dev`, open your agent > **Details > Active version > Edit**, select
+version `M` at 100% and save. Then:
+
+```powershell
+./lab.ps1 -Action Preflight -Environment dev
+```
+
+Preflight shows **`Receiving traffic: version M, 100%.`** Open **Traces**: your
+calls from step 6 onward are there.
+
+### 10. Promote to prod (6 minutes)
+
+Prod runs the same agent, independently. Its telemetry connection was
+provisioned by the platform team; you still grant the prod agent's identity.
+
+```powershell
+./lab.ps1 -Action Configure -Environment prod
+./lab.ps1 -Action Preflight -Environment prod
+./lab.ps1 -Action GrantTelemetry -Environment prod
+azd deploy support-agent --no-prompt
+azd ai agent show
+```
+
+Your local files still contain change #58, so prod builds the same source.
+Record prod's version as `P` (it need not match dev's `M`), check it with
+`azd ai agent invoke --version P ...`, then activate it in `lab4-prod` through
+**Details > Active version > Edit**. Run Preflight for prod again to confirm.
+
+Each environment builds the source itself; this is not promotion of an
+immutable image. In a pipeline, the same gate would run against `P` before
+activation.
+
+### Extra challenge: change request #42
+
+> **#42: Skip the lookup when the form has the plan**
+>
+> *"The extra tool round-trip is about a third of our latency. The intake
+> form now asks customers for their plan (`customer_stated_plan`), so we can
+> skip `route_support` for those tickets. Tested three tickets in the
+> playground; all looked right."*
+
+```powershell
+./lab.ps1 -Action Configure -Environment dev
+./lab.ps1 -Action InjectChange -Change skip-lookup
+azd deploy support-agent --no-prompt
+./lab.ps1 -Action Evals -Environment dev -Version <new version>
+```
+
+Expected: BLOCKED, including a critical case. Most answers still look right,
+but the tool check fails wherever the customer stated a plan, and the customer
+who claims Premium gets real-time weekend support they are not entitled to.
+Do not activate it. Run `./lab.ps1 -Action InjectChange -Change created-at-day`
+to return to the released code.
+
+## Checkpoints
+
+- Preflight shows traffic pinned to version 1 before your first deploy.
+- `lab4-dev` has a `lab4-dev-telemetry` connection, and the agent's instance
+  identity has Monitoring Metrics Publisher on Application Insights.
+- Candidate `N` (#57) existed without receiving traffic and was BLOCKED.
+- You can explain from a trace why #57 failed: correct model, wrong tool.
+- Version `M` (#58) passed 12 of 12 and receives 100% of dev traffic.
+- Prod receives 100% of traffic on its own version of #58.
+
+## Troubleshooting
+
+| Symptom | Next step |
 |---|---|
-| Wrong directory/account or portal "No access" | Check browser directory, `az account show`, both sign-ins, explicit env selection and `azd ai project show` |
-| Missing policy/incorrect mode | Stop; compare the assigned ID, actual policy response, and YAML literal before deployment |
-| Publisher grant denied | Verify hosted principal/component scope; report constrained-delegation failure, never widen permissions |
-| Missing traces | Check project-MI connection, hosted publisher grant, workspace read access, propagation/ingestion delay; make a fresh invocation |
-| Baseline gate fails | Expected only for completed quality failures; errors/skips are not the exercise |
-| Repaired judge disagrees | Inspect facts, reasons, linked tool result, and final JSON; retain evidence rather than tune the judge |
-| Reference retrieval fails | Inspect bounded tool status/error and policy readiness; an HTTP error alone is not deny attribution |
-| Background trace/result disagreement | Correlate stored response and host logs; the exact parent-span cause is unconfirmed |
+| Preflight warns about `@latest` | Pin version 1 in **Details > Active version > Edit**, then rerun Preflight. Never deploy while `@latest` is selected: the deploy would go live. |
+| Preflight rejects the agent name or `azure.yaml` | Rerun `./lab.ps1 -Action Configure -Environment <env>`. Always switch environments with the helper, not only `azd env select`. |
+| Traces stay empty | Check the `lab4-dev-telemetry` connection (Project Managed Identity) and the agent identity's role. Allow a few minutes, then make a fresh call. Monitor logs showing `Forbidden ... Monitoring Metrics Publisher` mean the grant is missing. |
+| `role assignment create` fails | Check you are signed in as the participant account on the right subscription; ask the organizer to confirm your Owner role. |
+| The evaluation fails with HTTP 429 | The room is sharing model capacity. Wait a minute and rerun the same `Evals` command. |
+| `Evals` cannot find a run ID or cannot export rows | Open the run in Foundry. If it completed, export its rows to a file and run `./lab.ps1 -Action Gate -ResultsPath <file>`. |
+| The gate says *no judge result* for every case | The judge did not run. Check the run in Foundry; the gate treats a missing judgment as a failure by design. |
+| #57 passes the gate | You are rehearsing at the weekend: the server clock says Saturday or Sunday, so the bug does not show. On a weekday it fails. |
+| A deploy fails during the remote build | Rerun `azd deploy support-agent --no-prompt`. If it fails again, run `./lab.ps1 -Action Restore`, reapply the change and ask a facilitator. |
 
-This edition still needs a clean participant-only first-deploy/permissions
-rehearsal and measured walkthrough. No fixed score, agent version, duration,
-crash-recovery, or retention guarantee is promised.
+## Source and adaptation
 
-References: [hosted agents](https://learn.microsoft.com/azure/foundry/agents/concepts/hosted-agents),
-[native long-running resilience](https://learn.microsoft.com/azure/foundry/agents/concepts/long-running-agent-resilience),
-[native workflow hosting sample](https://github.com/microsoft/agent-framework/tree/main/python/samples/04-hosting/foundry-hosted-agents/responses/resilient_long_running_workflow),
-[azd hooks](https://learn.microsoft.com/azure/developer/azure-developer-cli/azd-extensibility).
+All tickets, accounts and companies in this lab are fictional.

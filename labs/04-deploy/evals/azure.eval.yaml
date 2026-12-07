@@ -1,41 +1,29 @@
+# Template for one gate run. `./lab.ps1 -Action Evals -Version N` copies it to
+# evals/.generated/vN/, writes the agent name and version literally (like
+# azure.yaml, the extension does not expand ${...} here) and runs it.
 datasets:
   - name: support-cases
     file: support-cases.jsonl
 
 evaluators:
-  - name: support-answer-quality
-    source: support-policy.json
-  - name: support-account-evidence
-    source: support-policy-evidence.json
+  - name: support-reply-quality
+    source: reply-quality.json
 
 evals:
-  - name: support-routing
-    description: Separate answer correctness from account-backed routing evidence.
+  - name: support-triage
+    description: Reply quality judged by bootcamp-judge; incident, route and tool evidence are checked in code by gate/gate.py.
     dataset: support-cases
     evaluationLevel: turn
     target:
       type: agent
-      name: support-agent
+      name: AGENT_NAME
+      version: "AGENT_VERSION"
     evaluators:
-      - evaluator: support-answer-quality
-        name: answer-quality
+      - evaluator: support-reply-quality
+        name: reply-quality
         initializationParameters:
-          deployment_name: support-model
+          deployment_name: bootcamp-judge
           threshold: 1
         dataMapping:
           query: "{{item.query}}"
           response: "{{sample.output_text}}"
-          expected_route: "{{item.expected}}"
-          expected_plan: "{{item.plan}}"
-      - evaluator: support-account-evidence
-        name: account-verification
-        initializationParameters:
-          deployment_name: support-model
-          threshold: 1
-        dataMapping:
-          tool_calls: "{{sample.output_items}}"
-          expected_customer_id: "{{item.customer_id}}"
-          expected_day: "{{item.day}}"
-          expected_incident: "{{item.incident}}"
-          expected_plan: "{{item.plan}}"
-          expected_route: "{{item.expected}}"
