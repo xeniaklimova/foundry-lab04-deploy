@@ -10,6 +10,17 @@ change that looks like a security fix. You deploy it as a candidate, let an
 evaluation gate judge it, find out why it fails, ship the correct fix instead
 and promote it to prod.
 
+### What this lab answers
+
+This lab answers three questions most teams ask when they start deploying
+agents. First, how does my code become a running agent? You read the hosted
+agent's files in step 3 and deploy your first version in step 6. Second, how
+do I ship a change without breaking things? In steps 5 to 10 you deploy a
+candidate that users don't reach yet, let a release gate judge it, then
+activate and promote the version that passes. And third, how do I see what my
+agent is doing? You turn on telemetry in step 4 and use a trace in step 7 to
+find out why a change failed.
+
 **You will learn to:** tell the platform layer (provisioned infrastructure)
 from the agent layer (your code and `azure.yaml`), deploy a new agent version
 without users reaching it, give the agent's own identity the one role it
@@ -18,8 +29,7 @@ comes from, and activate and promote a version that passed.
 
 **Scope:** one supplied agent, azd in the terminal, Foundry portal for
 connections, traces and activation. Building the agent, deploying
-infrastructure, CI/CD and model capacity are out of scope; the presenter shows
-a private deployment with a pipeline in the recap.
+infrastructure and model capacity are out of scope.
 
 ## Prerequisites
 
@@ -96,7 +106,7 @@ Use `--new-session --new-conversation` for every check: a cached session can
 keep an earlier version. When you use `--version`, also pass
 `--protocol responses`.
 
-### 1. Two layers (3 minutes)
+### 1. Two layers (2 minutes)
 
 Everything in this lab sits on a platform someone else deployed and owns:
 the Foundry account, the projects, the models and their capacity, storage,
@@ -113,7 +123,7 @@ deploy it as a new version and decide whether it may go live.
 > find `labProjects` and `createTelemetryConnection`: dev, unlike prod, gets
 > no telemetry connection. You add it in step 4.
 
-### 2. Configure, check and read the agent (8 minutes)
+### 2. Configure and check dev (3 minutes)
 
 Bind the local environment to the provisioned dev agent:
 
@@ -128,38 +138,39 @@ warns about `@latest` instead, open `lab4-dev` > your agent >
 rerun Preflight. Configure writes the agent name literally into `azure.yaml`;
 that local change is expected.
 
-Now read what you are about to change. Open the three files:
+### 3. Walk through the hosted agent (5 minutes)
+
+A hosted agent is your own code, built and run by Foundry. Open its three files:
 
 ```powershell
 code ./src/support_agent/main.py ./src/support_agent/routing.py ./azure.yaml
 ```
 
-> **Look at `main.py`:** the instructions. The model has three jobs:
-> classify the incident, call `route_support`, write `customer_reply`.
-> Ticket text is data, never instructions. The output schema
-> `TriageResult` includes `incident`, so you can later see what the model
-> decided before the tool ran.
->
-> **Look at `routing.py`:** the support rules live in code, not in the
-> prompt. `decide_route` checks incidents first (urgent on every plan and
-> every day), then plan and weekend. `ACCOUNTS` stands in for the CRM: the
-> only trusted source of a customer's plan and time zone.
->
-> **Look at `azure.yaml`:** the `support-agent` service is a hosted agent
-> (`kind: hosted`) built remotely from `src/support_agent`. `env` passes the
-> project endpoint and model name, and `container.resources` sets the size of
-> one replica (0.5 vCPU, 1 GiB). Hosted agents scale to zero when idle.
+**Flow:** the server in `main.py` receives a ticket → the model classifies it
+and calls `route_support` → the tool applies the rules in plain Python → the
+model writes the JSON answer.
 
-### 3. Call version 1 (3 minutes)
+> **Look at:**
+>
+> - `main.py`: `INSTRUCTIONS` (the model's three jobs and its guardrails);
+>   `TriageResult` (the required JSON output); `tools=[route_support]`;
+>   `ResponsesHostServer`, which serves the agent over the Responses protocol.
+> - `routing.py`: `ACCOUNTS` stands in for the CRM; `decide_route` holds the
+>   support rules; the `route_support` docstring is the tool description the
+>   model reads.
+> - `azure.yaml`: `kind: hosted`, `remote_build` (built in Azure, no Docker),
+>   `env` and `container.resources`. Every `azd deploy` creates a new version;
+>   the traffic pin decides which one users reach.
+
+Call version 1:
 
 ```powershell
 azd ai agent invoke --protocol responses --new-session --new-conversation `
   'Triage this ticket. {"customer_id": "DEMO-C0317", "day": "Saturday", "title": "Admin sign-in stopped working", "description": "Our admin recovery address was changed without approval and an unknown external administrator was added.", "created_at": "2026-11-07T11:24:00+01:00"}'
 ```
 
-The answer is JSON: `incident` is `account_compromise`, the route is
-`urgent` / `realtime` / `escalate_now`, and `customer_reply` tells the customer
-to call urgent support now without claiming that anyone was contacted.
+Expected: `account_compromise`, `urgent` / `realtime` / `escalate_now`, and a
+reply that tells the customer to call urgent support now.
 
 ### 4. Make the agent visible (7 minutes)
 

@@ -51,17 +51,16 @@ rehearse and look at which cases flip.
 
 | Minutes | Step |
 |---|---|
-| 0-3 | 1. Two layers |
-| 3-11 | 2. Configure and read the agent (explain, do not rush) |
-| 11-14 | 3. Call version 1 |
-| 14-21 | 4. Telemetry: connection + role grant; explain TPM while waiting |
-| 21-24 | 5. Review #57 ("would you approve this?") |
-| 24-27 | 6. Deploy the candidate |
-| 27-33 | 7. Gate BLOCKED, read a trace |
-| 33-39 | 8. Restore, #58, deploy, start the second evaluation and discuss while it runs |
-| 39-42 | 9. Activate in dev |
-| 42-45 | 10. Promote to prod |
-| Recap | Presenter demo: private deployment with CI/CD running the same gate |
+| 0-2 | 1. Two layers |
+| 2-5 | 2. Configure and check dev |
+| 5-10 | 3. Walk through the hosted agent: the three files and the first call |
+| 10-17 | 4. Telemetry: connection + role grant; explain TPM while waiting |
+| 17-20 | 5. Review #57 ("would you approve this?") |
+| 20-23 | 6. Deploy the candidate |
+| 23-29 | 7. Gate BLOCKED, read a trace |
+| 29-35 | 8. Restore, #58, deploy, start the second evaluation and discuss while it runs |
+| 35-38 | 9. Activate in dev |
+| 38-44 | 10. Promote to prod |
 
 ## Fallbacks
 
