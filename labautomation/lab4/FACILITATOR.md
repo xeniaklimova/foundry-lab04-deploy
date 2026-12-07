@@ -22,6 +22,11 @@ rehearse and look at which cases flip.
 
 ## Before the event
 
+- [ ] The **Lab 4 dev container check** workflow is green on the commit you hand out.
+      If it fails on the weekly run, a tool changed upstream: update `tools.json`
+      only after rehearsing with the new version.
+- [ ] Open one Codespace yourself and run `./lab.ps1 -Action Tools`.
+
 - [ ] Rehearse on a **weekday**. #57 only fails when the server clock is on a
       weekday; at the weekend it passes 12/12, which is itself the lesson about
       tests that depend on the current date.

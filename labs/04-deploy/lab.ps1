@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Configure', 'Preflight', 'InjectChange', 'Restore', 'Evals', 'Gate', 'GrantTelemetry')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Tools', 'Configure', 'Preflight', 'InjectChange', 'Restore', 'Evals', 'Gate', 'GrantTelemetry')][string]$Action,
     [ValidateSet('dev', 'prod')][string]$Environment,
     [string]$ProjectEndpoint,
     [string]$ProjectResourceId,
@@ -128,6 +128,75 @@ function Copy-AgentFiles([string]$From, [string]$Title) {
         Copy-Item -LiteralPath $file.FullName -Destination $target -Force
     }
     Write-Output $Title
+}
+
+function ConvertTo-LabVersion([string]$Text) {
+    if ($Text -notmatch '^\s*v?(\d+\.\d+\.\d+)(?:-([0-9A-Za-z.-]+))?') { return $null }
+    return [pscustomobject]@{ Core = [version]$Matches[1]; Pre = $Matches[2]; Text = $Matches[0].Trim() }
+}
+
+function Test-LabVersionAtLeast($Installed, $Minimum) {
+    if ($Installed.Core -ne $Minimum.Core) { return $Installed.Core -gt $Minimum.Core }
+    if (-not $Installed.Pre) { return $true }        # 1.0.0 is newer than 1.0.0-beta.2
+    if (-not $Minimum.Pre) { return $false }
+    return [string]::CompareOrdinal($Installed.Pre, $Minimum.Pre) -ge 0
+}
+
+# Checks every tool against tools.json. Needs no sign-in and no .env.
+function Test-LabTools {
+    $spec = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tools.json') -Raw | ConvertFrom-Json
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $warnings = [System.Collections.Generic.List[string]]::new()
+    function Report([string]$Name, [string]$Found, [string]$Fix, [bool]$Ok, [string]$Rehearsed) {
+        if (-not $Ok) { Write-Output "  [!!] $Name $Found"; $problems.Add("${Name}: $Fix"); return }
+        if ($Rehearsed -and $Found -ne $Rehearsed) {
+            Write-Output "  [ok] $Name $Found (rehearsed with $Rehearsed)"
+            $warnings.Add("$Name $Found differs from the rehearsed $Rehearsed; if something behaves differently, install $Rehearsed.")
+        } else { Write-Output "  [ok] $Name $Found" }
+    }
+
+    $ps = ConvertTo-LabVersion "$($PSVersionTable.PSVersion)"
+    Report 'PowerShell' $ps.Text "install PowerShell $($spec.powershell.minimum) or later" (Test-LabVersionAtLeast $ps (ConvertTo-LabVersion $spec.powershell.minimum)) $null
+
+    if (Get-Command az -ErrorAction Ignore) { Report 'Azure CLI' 'installed' '' $true $null }
+    else { Report 'Azure CLI' 'missing' 'install the Azure CLI' $false $null }
+
+    if (-not (Get-Command azd -ErrorAction Ignore)) {
+        Report 'azd' 'missing' "install azd $($spec.azd.rehearsed)" $false $null
+    } else {
+        $text = (Invoke-Azd version).Text
+        $azd = if ($text -match 'azd version (\S+)') { ConvertTo-LabVersion $Matches[1] }
+        $ok = $azd -and (Test-LabVersionAtLeast $azd (ConvertTo-LabVersion $spec.azd.minimum))
+        Report 'azd' $(if ($azd) { $azd.Text } else { 'unreadable' }) "install azd $($spec.azd.rehearsed)" $ok $spec.azd.rehearsed
+        $listed = Invoke-Azd extension list --installed --output json
+        $installed = @()
+        if ($listed.ExitCode -eq 0) {
+            try { $installed = @(ConvertFrom-Json -InputObject $listed.Text -ErrorAction Stop) } catch { }
+        }
+        foreach ($extension in $spec.extensions) {
+            $entry = $installed | Where-Object { $_.id -eq $extension.id } | Select-Object -First 1
+            $found = if ($entry) { ConvertTo-LabVersion $entry.installedVersion }
+            $ok = $found -and (Test-LabVersionAtLeast $found (ConvertTo-LabVersion $extension.minimum)) -and
+                -not ($extension.stableOnly -and $found.Pre)
+            $fix = "azd extension install $($extension.id) --version $($extension.rehearsed)"
+            Report $extension.id $(if ($found) { $found.Text } else { 'missing' }) $fix $ok $extension.rehearsed
+        }
+    }
+
+    $python = $null
+    foreach ($candidate in 'python3', 'python') {
+        $command = Get-Command $candidate -ErrorAction Ignore
+        if ($command) {
+            $version = ConvertTo-LabVersion ((& $command.Source --version 2>&1) -replace '^Python\s+', '')
+            if ($version) { $python = $version; break }
+        }
+    }
+    Report 'Python' $(if ($python) { $python.Text } else { 'missing' }) "install Python $($spec.python.minimum) or later" ($python -and (Test-LabVersionAtLeast $python (ConvertTo-LabVersion $spec.python.minimum))) $null
+
+    foreach ($warning in $warnings) { Write-Warning $warning }
+    if ($problems.Count) {
+        throw "Fix these first, then rerun ./lab.ps1 -Action Tools:`n - $($problems -join "`n - ")"
+    }
 }
 
 function Find-Python {
@@ -263,26 +332,14 @@ try {
             Set-ManifestAgentName $AgentName
             Write-Output "Configured and selected azd environment '$environmentName' for agent '$AgentName'."
         }
+        'Tools' {
+            Write-Output 'Checking tools against tools.json:'
+            Test-LabTools
+            Write-Output 'Tools are ready. Next: sign in, fill in .env, then ./lab.ps1 -Action Configure -Environment dev.'
+        }
         'Preflight' {
             $failures = 0
-            foreach ($command in 'az', 'azd') {
-                if (Get-Command $command -ErrorAction Ignore) { Write-Output "  [ok] $command is installed" }
-                else { Write-Output "  [!!] $command is missing"; $failures++ }
-            }
-            if ($failures) { throw 'Install Azure CLI and azd >=1.39.1, then run Preflight again.' }
-            $azdVersion = Invoke-Azd version
-            if ($azdVersion.ExitCode -ne 0 -or $azdVersion.Text -notmatch 'azd version (\d+\.\d+\.\d+)' -or [version]$Matches[1] -lt [version]'1.39.1') {
-                throw 'Install azd >=1.39.1, then run Preflight again.'
-            }
-            $extensions = @(Read-CliJson (Invoke-Azd extension list --installed --output json) 'Cannot inspect extensions. Run azd extension install azure.ai.agents --version 1.2.0.')
-            $agents = $extensions | Where-Object { $_.id -eq 'azure.ai.agents' } | Select-Object -First 1
-            if (-not $agents -or $agents.installedVersion -notmatch '^(\d+\.\d+\.\d+)(?:$|[-+])' -or
-                [version]$Matches[1] -lt [version]'1.2.0' -or $agents.installedVersion -match '-') {
-                throw 'Install a stable azure.ai.agents >=1.2.0: azd extension install azure.ai.agents --version 1.2.0.'
-            }
-            if (-not ($extensions | Where-Object { $_.id -eq 'azure.ai.evaluations' })) {
-                throw 'Install the evaluations extension: azd extension install azure.ai.evaluations.'
-            }
+            Test-LabTools
             if (Test-Path -LiteralPath (Join-Path $PSScriptRoot 'azure.yaml') -PathType Leaf) {
                 Write-Output '  [ok] azure.yaml found'
             } else { throw 'azure.yaml not found. Restore labs/04-deploy from the repository.' }

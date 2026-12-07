@@ -28,11 +28,11 @@ a private deployment with a pipeline in the recap.
   `Lab4Prod`, `ProjectEndpoint`, `ProjectResourceId`, `AgentName` and
   `BaselineVersion`. The keys in `.env.example` match the dashboard exactly.
 - Your participant tenant ID and subscription ID.
-- PowerShell **7.2+**, Azure CLI, Azure Developer CLI (`azd`) **1.39.1+** with
-  the `azure.ai.agents` **1.2.0+** and `azure.ai.evaluations` extensions, and
-  Python **3.11+** for the release gate. The repository dev container (and
-  GitHub Codespaces) includes all of them. No Docker: the agent is built
-  remotely.
+- PowerShell **7.2+**, Azure CLI, Azure Developer CLI (`azd`) with the
+  `azure.ai.agents` and `azure.ai.evaluations` extensions, and Python **3.11+**
+  for the release gate. The exact versions are in `tools.json`. The repository
+  dev container (and GitHub Codespaces) installs exactly those versions. No
+  Docker: the agent is built remotely.
 - Foundry User on the Foundry account and Owner on your resource group.
   Provisioning supplies both. You use Owner once, in step 4.
 - Run all commands from `labs/04-deploy` (in the dev container, Codespaces
@@ -56,12 +56,26 @@ can change.
 
 ### Set up your environment
 
-Use the **same participant account and tenant** for Azure CLI and azd:
+**Check your tools first.** In the dev container or Codespaces they are
+installed for you; on your own machine this tells you exactly what is missing.
+It needs no sign-in:
 
 ```powershell
-az login --tenant '<participant-tenant-id>'
+./lab.ps1 -Action Tools
+```
+
+Every line must show `[ok]`. A warning that a version differs from the
+rehearsed one is fine unless something misbehaves; the warning says which
+version to install.
+
+Then sign in with the **same participant account and tenant** for Azure CLI
+and azd. In the dev container or Codespaces, use the device-code flow: open the
+link it prints in your browser and enter the code.
+
+```powershell
+az login --tenant '<participant-tenant-id>' --use-device-code
 az account set --subscription '<participant-subscription-id>'
-azd auth login --tenant-id '<participant-tenant-id>'
+azd auth login --tenant-id '<participant-tenant-id>' --use-device-code
 ```
 
 Create `.env` only if it does not exist, then open it in your editor:
@@ -356,9 +370,11 @@ to return to the released code.
 
 | Symptom | Next step |
 |---|---|
+| `./lab.ps1 -Action Tools` shows `[!!]` | Run the command it prints for that line, then rerun Tools. In the dev container, rebuild it (**Dev Containers: Rebuild Container**). |
 | Preflight warns about `@latest` | Pin version 1 in **Details > Active version > Edit**, then rerun Preflight. Never deploy while `@latest` is selected: the deploy would go live. |
 | Preflight rejects the agent name or `azure.yaml` | Rerun `./lab.ps1 -Action Configure -Environment <env>`. Always switch environments with the helper, not only `azd env select`. |
 | Traces stay empty | Check the `lab4-dev-telemetry` connection (Project Managed Identity) and the agent identity's role. Allow a few minutes, then make a fresh call. Monitor logs showing `Forbidden ... Monitoring Metrics Publisher` mean the grant is missing. |
+| `az login` or `azd auth login` hangs or cannot open a browser | Add `--use-device-code` and open the printed link yourself. |
 | `role assignment create` fails | Check you are signed in as the participant account on the right subscription; ask the organizer to confirm your Owner role. |
 | The evaluation fails with HTTP 429 | The room is sharing model capacity. Wait a minute and rerun the same `Evals` command. |
 | `Evals` cannot find a run ID or cannot export rows | Open the run in Foundry. If it completed, export its rows to a file and run `./lab.ps1 -Action Gate -ResultsPath <file>`. |

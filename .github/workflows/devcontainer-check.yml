@@ -1,0 +1,28 @@
+# Builds the participant dev container and checks that every tool the lab needs is
+# installed at the rehearsed version, then runs the offline lab checks. No Azure access.
+name: Lab 4 dev container check
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+  schedule:
+    - cron: '17 6 * * 1'   # weekly, to catch upstream tool changes before an event
+
+permissions:
+  contents: read
+
+jobs:
+  devcontainer:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the dev container and run the checks inside it
+        uses: devcontainers/ci@v0.3
+        with:
+          push: never
+          runCmd: |
+            pwsh -NoProfile -File labs/04-deploy/lab.ps1 -Action Tools
+            python3 -m pip install --quiet -r labautomation/lab4/checks/requirements.txt
+            pwsh -NoProfile -File labautomation/lab4/checks/run-checks.ps1

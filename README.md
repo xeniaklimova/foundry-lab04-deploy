@@ -17,5 +17,8 @@ participant needs one resource group with one Foundry account, the projects
 deployments, and Application Insights. The organizer scripts create all of it.
 
 Open the repository in the dev container or GitHub Codespaces for PowerShell 7,
-Azure CLI, azd with its Foundry extensions, and Python. No Docker is needed:
-agents are built remotely.
+Azure CLI, azd with its Foundry extensions, and Python, at the versions pinned in
+`labs/04-deploy/tools.json`. No Docker is needed: agents are built remotely.
+`./lab.ps1 -Action Tools` checks a machine without signing in, and the
+**Lab 4 dev container check** workflow builds the dev container and runs that
+check plus the offline lab checks on every push and weekly.
