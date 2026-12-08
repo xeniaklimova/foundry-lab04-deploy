@@ -1,7 +1,8 @@
 # Release policy for support-agent. gate.py blocks a release unless every rule holds.
+# Foundry grades each case with the evaluators in evals/azure.eval.yaml; this file decides.
 
-# A case passes when all four checks pass:
-# incident_match, route_match, tool_evidence (all checked in code) and reply_quality (judge).
+# A case passes when it passes all of these evaluators.
+required_evaluators = ["tool-called", "route-correct", "answer-quality"]
 
 # Missing an urgent escalation is never acceptable.
 must_pass_all_categories = ["critical"]
@@ -9,8 +10,5 @@ must_pass_all_categories = ["critical"]
 # Everything else may have a little noise.
 min_cases_passed = 10        # out of 12
 
-# Telling a non-urgent customer to escalate wakes up the on-call team.
-max_overescalations = 1
-
-# Treat a missing judge score as a failure, not as a pass.
-missing_judge_result_fails = true
+# Treat an evaluator that gave no verdict as a failure, not as a pass.
+missing_result_fails = true

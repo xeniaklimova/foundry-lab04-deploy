@@ -26,7 +26,7 @@ The lab separates two layers, and so does this preparation:
 
 Agent instance identities do not exist until an agent is deployed, so no
 template can grant them a role in advance: participants grant dev in step 4 and
-prod in step 10 (`./lab.ps1 -Action GrantTelemetry -Environment prod`).
+prod in step 9 (`./lab.ps1 -Action GrantTelemetry -Environment prod`).
 
 ## What the agent baseline does
 
@@ -72,5 +72,7 @@ Delete the resource group after the event.
 Compiles the Bicep, parses every PowerShell script and runs the offline Python
 tests: routing against all 12 cases, the expected gate result of every version
 (v1 11/12 PASS, #57 6/12 BLOCKED on weekdays, #58 12/12 PASS, #42 BLOCKED),
-and that the provisioning copy of the agent matches the participant agent.
+that the evaluators, their data mappings and the dataset fit together, that the
+README lists every helper action, and that the provisioning copy of the agent
+matches the participant agent.
 Nothing calls Azure.

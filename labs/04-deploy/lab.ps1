@@ -1,7 +1,7 @@
 #Requires -Version 7.2
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory)][ValidateSet('Tools', 'Configure', 'Preflight', 'InjectChange', 'Restore', 'Evals', 'Gate', 'GrantTelemetry')][string]$Action,
+    [Parameter(Mandatory)][ValidateSet('Tools', 'Configure', 'Preflight', 'InjectChange', 'Restore', 'Activate', 'Evals', 'GrantTelemetry')][string]$Action,
     [ValidateSet('dev', 'prod')][string]$Environment,
     [string]$ProjectEndpoint,
     [string]$ProjectResourceId,
@@ -10,8 +10,7 @@ param(
     [ValidatePattern('^[1-9][0-9]*$')][string]$BaselineVersion,
     [string]$ConfigPath = (Join-Path $PSScriptRoot '.env'),
     [ValidatePattern('^[1-9][0-9]*$')][string]$Version,
-    [ValidateSet('server-clock', 'created-at-day', 'skip-lookup')][string]$Change,
-    [string]$ResultsPath
+    [ValidateSet('server-clock', 'created-at-day', 'skip-lookup')][string]$Change
 )
 
 $ErrorActionPreference = 'Stop'
@@ -212,10 +211,22 @@ function Find-Python {
 
 function Invoke-ReleaseGate([string]$Path) {
     $python = Find-Python
-    & $python (Join-Path $PSScriptRoot 'gate/gate.py') --results $Path | ForEach-Object { Write-Output $_ }
+    $gateArgs = @('--results', $Path)
+    if ($Version) { $gateArgs += @('--version', $Version) }
+    & $python (Join-Path $PSScriptRoot 'gate/gate.py') @gateArgs | ForEach-Object { Write-Output $_ }
     $code = $LASTEXITCODE
-    if ($code -eq 1) { throw 'The release gate BLOCKED this version: do not activate it.' }
+    if ($code -eq 1) { throw 'The release gate BLOCKED this version: do not promote it. Roll back with ./lab.ps1 -Action Activate and the previous version.' }
     if ($code -ne 0) { throw "The release gate could not read '$Path'. Check that the evaluation run completed." }
+}
+
+# The version receiving 100% of traffic, or $null when traffic is split or follows @latest.
+function Get-LiveVersion {
+    $endpoint = Read-CliJson (Invoke-Azd ai agent endpoint show --output json) 'Cannot read traffic routing. Rerun Preflight.'
+    $rules = @($endpoint.agent_endpoint.version_selector.version_selection_rules | Where-Object { $null -ne $_ })
+    if ($rules.Count -eq 1 -and [int]$rules[0].traffic_percentage -eq 100 -and $rules[0].agent_version -ne '@latest') {
+        return [string]$rules[0].agent_version
+    }
+    return $null
 }
 
 function Get-RunId([string]$Text) {
@@ -390,39 +401,58 @@ try {
         'Restore' {
             Copy-AgentFiles (Join-Path $changesRoot 'baseline') 'Restored the version 1 agent files in src/support_agent.'
         }
-        'Evals' {
+        'Activate' {
+            # Pins 100% of this environment's traffic to one version: the same as
+            # Foundry > agent > Details > Active version > Edit. Activating an earlier
+            # version is a rollback; nothing is rebuilt.
             if (-not $Environment) { throw 'Choose -Environment dev or prod.' }
-            if (-not $Version) { throw 'Choose the agent version to evaluate, for example -Version 2 (from azd ai agent show).' }
+            if (-not $Version) { throw 'Choose the version to activate, for example -Version 2.' }
             Select-LabEnvironment
             $found = Get-LabEnvironmentValues
             $agent = $found.FOUNDRY_AGENT_NAME
-            $evalName = "support-triage-$Environment-v$Version"
-            $runDir = Join-Path $PSScriptRoot "evals/.generated/$Environment-v$Version"
-            $null = New-Item -ItemType Directory -Force -Path $runDir
-            foreach ($file in 'support-cases.jsonl', 'reply-quality.json') {
-                Copy-Item -LiteralPath (Join-Path $PSScriptRoot "evals/$file") -Destination $runDir -Force
+            $body = @{ agent_endpoint = @{
+                    version_selector = @{ version_selection_rules = @(@{ agent_version = $Version; traffic_percentage = 100; type = 'FixedRatio' }) }
+                    protocol_configuration = @{ responses = @{} } } } | ConvertTo-Json -Depth 10 -Compress
+            $bodyPath = [IO.Path]::GetTempFileName()
+            try {
+                Set-Content -LiteralPath $bodyPath -Value $body -NoNewline -Encoding utf8
+                $patched = Invoke-LabCli az rest --method patch --url "$($found.FOUNDRY_PROJECT_ENDPOINT)/agents/$agent`?api-version=v1" `
+                    --resource 'https://ai.azure.com' --headers 'Content-Type=application/merge-patch+json' --body "@$bodyPath" --output none
+            } finally { Remove-Item -LiteralPath $bodyPath -ErrorAction Ignore }
+            if ($patched.ExitCode -ne 0) {
+                throw "Could not activate version $Version. Use Foundry > $agent > Details > Active version > Edit instead. $($patched.ErrorText)"
             }
-            $template = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'evals/azure.eval.yaml') -Raw
-            foreach ($placeholder in 'AGENT_NAME', 'AGENT_VERSION', '- name: support-triage') {
-                if ($template -notmatch [regex]::Escape($placeholder)) { throw "evals/azure.eval.yaml is missing '$placeholder'. Restore it from the repository." }
+            $live = Get-LiveVersion
+            if ($live -ne $Version) { throw "Activation was sent, but traffic shows version '$live'. Check Details > Active version in Foundry." }
+            Write-Output "Receiving traffic: version $Version, 100% ($agent)."
+        }
+        'Evals' {
+            # The release gate: azd evaluates the live dev version in Foundry, then
+            # gate/gate.py applies the release policy to the exported verdicts.
+            if ($Environment -ne 'dev') { throw 'Evaluations run in dev: use -Environment dev. Prod only receives versions that passed there.' }
+            if (-not $Version) { throw 'Choose the agent version to evaluate, for example -Version 2 (from Preflight).' }
+            Select-LabEnvironment
+            $found = Get-LabEnvironmentValues
+            $agent = $found.FOUNDRY_AGENT_NAME
+            $live = Get-LiveVersion
+            if ($live -ne $Version) {
+                throw "azd evaluates the version that receives traffic, and that is '$live', not $Version. Run ./lab.ps1 -Action Activate -Environment dev -Version $Version first."
             }
-            $definition = $template.Replace('AGENT_VERSION', $Version).Replace('AGENT_NAME', $agent).Replace('- name: support-triage', "- name: $evalName")
-            Set-Content -LiteralPath (Join-Path $runDir 'azure.eval.yaml') -Value $definition -NoNewline
-            Write-Output "Evaluating $agent version $Version with 12 cases. This takes a few minutes."
-            $created = Invoke-Azd ai eval create $evalName --path $runDir -e "deploy-it-$Environment"
+            Write-Output "Evaluating $agent version $Version (live) with 12 cases and 3 evaluators. This takes a few minutes."
+            $created = Invoke-Azd ai eval create support-triage --path evals -e deploy-it-dev
             if ($created.ExitCode -ne 0 -and "$($created.Text) $($created.ErrorText)" -notmatch '(?i)already exists') {
                 throw "Could not create the evaluation. $($created.Text) $($created.ErrorText)"
             }
-            $runName = "gate-$(Get-Date -Format 'HHmmss')"
-            $started = Invoke-Azd ai eval run start --path $runDir --eval $evalName --name $runName --output json -e "deploy-it-$Environment"
+            $runName = "v$Version-$(Get-Date -Format 'HHmmss')"
+            $started = Invoke-Azd ai eval run start --path evals --eval support-triage --name $runName --output json -e deploy-it-dev
             if ($started.ExitCode -ne 0) { throw "The evaluation run failed to complete. $($started.Text) $($started.ErrorText)" }
             $runId = Get-RunId $started.Text
-            if (-not $runId) { throw "Could not find the run ID in the output. Open the run in Foundry, then run -Action Gate -ResultsPath <exported rows>. Output: $($started.Text)" }
-            Write-Output "Run $runId completed. Exporting its rows."
-            $rows = Invoke-Azd ai eval run output list --path $runDir --eval $evalName --run $runId --all --output json -e "deploy-it-$Environment"
-            if ($rows.ExitCode -ne 0) { throw "Could not export the run rows. $($rows.Text) $($rows.ErrorText)" }
-            $results = Join-Path $runDir 'results.json'
-            Set-Content -LiteralPath $results -Value $rows.Text -Encoding utf8
+            if (-not $runId) { throw "Could not find the run ID in the output. Open the run in Foundry and export it by hand (README step 7). Output: $($started.Text)" }
+            Write-Output "Run $runId ($runName) completed. Exporting its rows."
+            $null = New-Item -ItemType Directory -Force -Path (Join-Path $PSScriptRoot 'evals/results')
+            $results = Join-Path $PSScriptRoot "evals/results/v$Version.json"
+            $rows = Invoke-Azd ai eval run output list --path evals --eval support-triage --run $runId --output-file $results -e deploy-it-dev
+            if ($rows.ExitCode -ne 0 -or -not (Test-Path -LiteralPath $results)) { throw "Could not export the run rows. $($rows.Text) $($rows.ErrorText)" }
             Invoke-ReleaseGate $results
         }
         'GrantTelemetry' {
@@ -439,14 +469,6 @@ try {
                 --role 'Monitoring Metrics Publisher' --scope $insights.Text --output none
             if ($grant.ExitCode -ne 0) { throw "Telemetry role assignment failed. Check participant Owner access with the organizer. $($grant.ErrorText)" }
             Write-Output "Granted Monitoring Metrics Publisher to $($found.FOUNDRY_AGENT_NAME)'s instance identity on $($insights.Text)."
-        }
-        'Gate' {
-            if (-not $ResultsPath) {
-                if (-not $Environment -or -not $Version) { throw 'Give -Environment and -Version of an earlier Evals run, or -ResultsPath.' }
-                $ResultsPath = Join-Path $PSScriptRoot "evals/.generated/$Environment-v$Version/results.json"
-            }
-            if (-not (Test-Path -LiteralPath $ResultsPath -PathType Leaf)) { throw "No results at '$ResultsPath'. Run -Action Evals first." }
-            Invoke-ReleaseGate $ResultsPath
         }
     }
 } finally {
