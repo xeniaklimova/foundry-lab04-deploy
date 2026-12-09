@@ -78,6 +78,7 @@ resource account 'Microsoft.CognitiveServices/accounts@2025-06-01' = {
   }
 }
 
+@batchSize(1)
 resource projects 'Microsoft.CognitiveServices/accounts/projects@2025-06-01' = [for project in labProjects: {
   parent: account
   name: project.name

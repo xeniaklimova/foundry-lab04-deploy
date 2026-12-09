@@ -145,28 +145,24 @@ function Test-LabVersionAtLeast($Installed, $Minimum) {
 function Test-LabTools {
     $spec = Get-Content -LiteralPath (Join-Path $PSScriptRoot 'tools.json') -Raw | ConvertFrom-Json
     $problems = [System.Collections.Generic.List[string]]::new()
-    $warnings = [System.Collections.Generic.List[string]]::new()
-    function Report([string]$Name, [string]$Found, [string]$Fix, [bool]$Ok, [string]$Rehearsed) {
+    function Report([string]$Name, [string]$Found, [string]$Fix, [bool]$Ok) {
         if (-not $Ok) { Write-Output "  [!!] $Name $Found"; $problems.Add("${Name}: $Fix"); return }
-        if ($Rehearsed -and $Found -ne $Rehearsed) {
-            Write-Output "  [ok] $Name $Found (rehearsed with $Rehearsed)"
-            $warnings.Add("$Name $Found differs from the rehearsed $Rehearsed; if something behaves differently, install $Rehearsed.")
-        } else { Write-Output "  [ok] $Name $Found" }
+        Write-Output "  [ok] $Name $Found"
     }
 
     $ps = ConvertTo-LabVersion "$($PSVersionTable.PSVersion)"
-    Report 'PowerShell' $ps.Text "install PowerShell $($spec.powershell.minimum) or later" (Test-LabVersionAtLeast $ps (ConvertTo-LabVersion $spec.powershell.minimum)) $null
+    Report 'PowerShell' $ps.Text "install PowerShell $($spec.powershell.minimum) or later" (Test-LabVersionAtLeast $ps (ConvertTo-LabVersion $spec.powershell.minimum))
 
-    if (Get-Command az -ErrorAction Ignore) { Report 'Azure CLI' 'installed' '' $true $null }
-    else { Report 'Azure CLI' 'missing' 'install the Azure CLI' $false $null }
+    if (Get-Command az -ErrorAction Ignore) { Report 'Azure CLI' 'installed' '' $true }
+    else { Report 'Azure CLI' 'missing' 'install the Azure CLI' $false }
 
     if (-not (Get-Command azd -ErrorAction Ignore)) {
-        Report 'azd' 'missing' "install azd $($spec.azd.rehearsed)" $false $null
+        Report 'azd' 'missing' "install azd $($spec.azd.rehearsed)" $false
     } else {
         $text = (Invoke-Azd version).Text
         $azd = if ($text -match 'azd version (\S+)') { ConvertTo-LabVersion $Matches[1] }
         $ok = $azd -and (Test-LabVersionAtLeast $azd (ConvertTo-LabVersion $spec.azd.minimum))
-        Report 'azd' $(if ($azd) { $azd.Text } else { 'unreadable' }) "install azd $($spec.azd.rehearsed)" $ok $spec.azd.rehearsed
+        Report 'azd' $(if ($azd) { $azd.Text } else { 'unreadable' }) "install azd $($spec.azd.rehearsed)" $ok
         $listed = Invoke-Azd extension list --installed --output json
         $installed = @()
         if ($listed.ExitCode -eq 0) {
@@ -178,7 +174,7 @@ function Test-LabTools {
             $ok = $found -and (Test-LabVersionAtLeast $found (ConvertTo-LabVersion $extension.minimum)) -and
                 -not ($extension.stableOnly -and $found.Pre)
             $fix = "azd extension install $($extension.id) --version $($extension.rehearsed)"
-            Report $extension.id $(if ($found) { $found.Text } else { 'missing' }) $fix $ok $extension.rehearsed
+            Report $extension.id $(if ($found) { $found.Text } else { 'missing' }) $fix $ok
         }
     }
 
@@ -190,9 +186,8 @@ function Test-LabTools {
             if ($version) { $python = $version; break }
         }
     }
-    Report 'Python' $(if ($python) { $python.Text } else { 'missing' }) "install Python $($spec.python.minimum) or later" ($python -and (Test-LabVersionAtLeast $python (ConvertTo-LabVersion $spec.python.minimum))) $null
+    Report 'Python' $(if ($python) { $python.Text } else { 'missing' }) "install Python $($spec.python.minimum) or later" ($python -and (Test-LabVersionAtLeast $python (ConvertTo-LabVersion $spec.python.minimum)))
 
-    foreach ($warning in $warnings) { Write-Warning $warning }
     if ($problems.Count) {
         throw "Fix these first, then rerun ./lab.ps1 -Action Tools:`n - $($problems -join "`n - ")"
     }

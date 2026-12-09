@@ -4,24 +4,22 @@
 >
 > **Why:** Deploying an agent ships behavior, not just code. Release it like any other service: new version, evaluation gate, activation, promotion.
 
-A service-desk triage agent is live in **dev** and **prod**. It reads a support
+### The Lab
+
+A service-desk triage agent is live in two places: a test environment where your team tries out changes, and a live environment that handles real support tickets. It reads a support
 ticket, decides how urgent it is and drafts a reply. A colleague proposes a
 change that looks like a security fix. You deploy it as a candidate, let an
 evaluation gate judge it, find out why it fails, ship the correct fix instead
 and promote it to prod.
 
-### What this lab answers
-
 This lab answers three questions most teams ask when they start deploying
-agents. First, how does my code become a running agent? You read the hosted
-agent's files in step 3 and deploy your first version in step 6. Second, how
-do I ship a change without breaking things? In steps 5 to 9 you deploy a new
-version, test it in dev behind a release gate, roll back when it fails, and
-promote only the version that passes to prod. And third, how do I see what my
-agent is doing? You turn on telemetry in step 4 and, in step 7, follow a failed
-case from the evaluation results down to the tool call that caused it.
+agents:
 
-### How this maps to real releases
+  1. *How does my code become a running agent?*
+  2. *How do I ship a change without breaking things?*
+  3. *How do I see what my agent is doing?*
+
+### How this maps to a real release
 
 Teams that run agents in production release them like any other service. A
 merge to main starts a pipeline in GitHub Actions or Azure DevOps: it builds
@@ -29,29 +27,26 @@ and deploys a new version to a test environment, runs an evaluation against a
 fixed set of test cases, and applies a release policy. Only a version that
 passes is promoted to production, and if something goes wrong after all, a
 rollback switches traffic back to the previous version rather than rebuilding
-it. In this lab you run each of those stages by hand: `azd deploy` is the build
+it. 
+
+In this lab, you run each of those stages by hand: `azd deploy` is the build
 stage, `Evals` and the gate are the quality check, and `Activate` and the
 promotion to prod are the release. Doing it by hand makes every stage visible;
 a pipeline runs the same commands without anyone watching.
 
-This matters more for agents than for ordinary code. A change can look fine,
-pass a quick manual test and still give wrong answers for a whole group of
-users, as change request #57 shows: the agent's replies stay polite and
-plausible while half of its routing decisions are wrong. You only catch that
-with test cases that have known right answers, evaluators that each check one
-thing, and a policy that decides ship or block before customers notice.
+This matters for agents - a change can look fine, pass a quick manual test and still give wrong answers for a whole group of users, as change request #57 shows: the agent's replies stay polite and plausible while half of its routing decisions are wrong. You only catch that with test cases that have known right answers, evaluators that each check one thing, and a policy that decides ship or block before customers notice.
 
 **Key learning outcomes.** After this lab you can:
 
-- explain the difference between the platform layer (provisioned
-  infrastructure) and the agent layer (your code and `azure.yaml`);
-- deploy a new agent version without exposing it, and choose which version
+- Explain the difference between the platform layer (provisioned
+  infrastructure) and the agent application layer (your code and `azure.yaml`);
+- Deploy a new agent version without exposing it, and choose which version
   receives traffic;
-- give the agent's own identity the one role it needs to send telemetry;
-- use a test set, evaluators and a release policy in dev as a release gate, and
+- Give the agent's own identity the one role it needs to send telemetry;
+- Use a test set, evaluators and a release policy in dev as a release gate, and
   explain why one quality score is not enough;
-- trace a failed case to its cause in the Foundry portal;
-- roll back in seconds, and promote only a version that passed to prod.
+- Trace a failed case to its cause in the Foundry portal;
+- Roll back in seconds and promote only verified versions
 
 **Scope:** one supplied agent, azd in the terminal, Foundry portal for
 connections, traces and activation. Building the agent, deploying
@@ -60,9 +55,10 @@ infrastructure and model capacity are out of scope.
 ## Prerequisites
 
 - An organizer-provided participant environment. No other lab is required.
-- Dashboard values: `ChatDeploymentName` and, for both `Lab4Dev` and
-  `Lab4Prod`, `ProjectEndpoint`, `ProjectResourceId`, `AgentName` and
-  `BaselineVersion`. The keys in `.env.example` match the dashboard exactly.
+- Environment values for `.env`: `ChatDeploymentName` and, for both `Lab4Dev`
+  and `Lab4Prod`, `ProjectEndpoint`, `ProjectResourceId`, `AgentName`, and
+  `BaselineVersion` (see the variable table under **Set up your environment**
+  below). The keys in `.env.example` match these names exactly.
 - Your participant tenant ID and subscription ID.
 - PowerShell **7.2+**, Azure CLI, Azure Developer CLI (`azd`) with the
   `azure.ai.agents` and `azure.ai.evaluations` extensions, and Python **3.11+**
@@ -73,12 +69,10 @@ infrastructure and model capacity are out of scope.
   Provisioning supplies both. You use Owner once, in step 4.
 - Run all commands from `labs/04-deploy` (in the dev container, Codespaces
   or a local clone).
-- **Costs:** every deploy runs a remote build; invocations and the two
-  evaluation runs use tokens from the shared `bootcamp-chat` and
-  `bootcamp-judge` deployments.
 
 Hosted agents and the Foundry extensions are in preview. CLI and portal labels
 can change.
+
 
 ### Already provisioned versus what you do
 
@@ -100,9 +94,7 @@ It needs no sign-in:
 ./lab.ps1 -Action Tools
 ```
 
-Every line must show `[ok]`. A warning that a version differs from the
-rehearsed one is fine unless something misbehaves; the warning says which
-version to install.
+Every line must show `[ok]`.
 
 Then sign in with the **same participant account and tenant** for Azure CLI
 and azd. In the dev container or Codespaces, use the device-code flow: open the
@@ -121,10 +113,21 @@ if (-not (Test-Path ./.env)) { Copy-Item ./.env.example ./.env }
 code ./.env
 ```
 
-Paste the dashboard values after each `=`, without quotes, and save. `.env`
-is git-ignored and must not be committed. Do not copy
-`src/support_agent/.env.example`: that file is only for running the agent
-locally.
+Paste your environment values after each `=` (without quotes) and save:
+
+| Variable in `.env` | What it is | Example shape |
+|---|---|---|
+| `ChatDeploymentName` | Shared chat model deployment name (not the model catalog name) | `bootcamp-chat` |
+| `Lab4DevProjectEndpoint` | HTTPS Foundry project endpoint for **dev** | `https://<foundry-account>.services.ai.azure.com/api/projects/lab4-dev` |
+| `Lab4DevProjectResourceId` | Full Azure ARM resource ID for the **dev** project | `/subscriptions/<sub-id>/resourceGroups/<rg-name>/providers/Microsoft.CognitiveServices/accounts/<foundry-account>/projects/lab4-dev` |
+| `Lab4DevAgentName` | Hosted agent name in **dev** | `support-agent-dev` |
+| `Lab4DevBaselineVersion` | Provisioned baseline version number in **dev** | `1` |
+| `Lab4ProdProjectEndpoint` | HTTPS Foundry project endpoint for **prod** | `https://<foundry-account>.services.ai.azure.com/api/projects/lab4-prod` |
+| `Lab4ProdProjectResourceId` | Full Azure ARM resource ID for the **prod** project | `/subscriptions/<sub-id>/resourceGroups/<rg-name>/providers/Microsoft.CognitiveServices/accounts/<foundry-account>/projects/lab4-prod` |
+| `Lab4ProdAgentName` | Hosted agent name in **prod** | `support-agent-prod` |
+| `Lab4ProdBaselineVersion` | Provisioned baseline version number in **prod** | `1` |
+
+`.env` is git-ignored and must not be committed. Do not copy `src/support_agent/.env.example`: that file is only for running the agent locally.
 
 ### The lab helper and what it runs
 
@@ -152,17 +155,18 @@ keep an earlier version. When you use `--version`, also pass
 Everything in this lab sits on a platform someone else deployed and owns:
 the Foundry account, the projects, the models and their capacity, storage,
 monitoring and the roles of each project. That layer is infrastructure as
-code ([`foundation.bicep`](../../labautomation/lab4/infra/foundation.bicep))
+code in Bicep - ([`foundation.bicep`](../../labautomation/lab4/infra/foundation.bicep))
 and does not change during the event.
+
+> [!NOTE]
+> **Lab shortcut:** This platform is simplified for workshop provisioning — `lab4-dev` and `lab4-prod` share one Foundry account, resource group, and model quota, with public network access enabled. It is not a production reference architecture; in a real project, separate dev and prod across accounts or subscriptions so their capacity and networking stay isolated.
 
 You own the layer on top: the agent's code and its `azure.yaml`. You change it,
 deploy it as a new version and decide whether it may go live.
-
 > **Look at** the Azure portal > your resource group. Find the Foundry
 > account, the Application Insights component and the Log Analytics workspace.
 > In [`foundation.bicep`](../../labautomation/lab4/infra/foundation.bicep),
-> find `labProjects` and `createTelemetryConnection`: dev, unlike prod, gets
-> no telemetry connection. You add it in step 4.
+> find `labProjects` and `createTelemetryConnection`.
 
 ### 2. Configure and check dev (3 minutes)
 
@@ -210,18 +214,18 @@ and calls `route_support` → the tool applies the rules in plain Python → the
 model writes the JSON answer.
 
 > **Look at:**
->
 > - `main.py`: `INSTRUCTIONS` (the model's three jobs and its guardrails);
 >   `TriageResult` (the required JSON output); `tools=[route_support]`;
 >   `ResponsesHostServer`, which serves the agent over the Responses protocol.
-> - `routing.py`: `ACCOUNTS` stands in for the CRM; `decide_route` holds the
+> - `routing.py`: `ACCOUNTS` stands in for the ITSM platform; `decide_route` holds the
 >   support rules; the `route_support` docstring is the tool description the
 >   model reads.
 > - `azure.yaml`: `kind: hosted`, `remote_build` (built in Azure, no Docker),
 >   `env` and `container.resources`. Every `azd deploy` creates a new version;
 >   the traffic pin decides which one users reach.
+> 
 
-Call version 1. The agent accepts a ticket in two forms; try both.
+Call version 1. The agent accepts a ticket in two forms:
 
 **As a structured ticket**, the form the evaluations use:
 
@@ -267,7 +271,7 @@ resource group:
 
 ```powershell
 $agentId = (azd ai agent show --output json | ConvertFrom-Json).instance_identity.principal_id
-if ($LASTEXITCODE -ne 0 -or -not $agentId) { throw 'Could not resolve the agent instance identity. Rerun Preflight.' }
+
 $resourceGroup = azd env get-value AZURE_RESOURCE_GROUP
 $insights = az resource list -g $resourceGroup --resource-type Microsoft.Insights/components --query "[0].id" -o tsv
 az role assignment create --assignee-object-id $agentId --assignee-principal-type ServicePrincipal `
@@ -382,7 +386,7 @@ in `gate/release-policy.toml`:
 If any rule breaks, the gate prints **BLOCKED** and the reasons, and the
 version doesn't go to prod.
 
-**Expected: BLOCKED, 6 of 12.** The `route` column fails for six tickets, all
+**Expected: BLOCKED** The `route` column fails for six tickets, all
 ordinary weekend tickets from Standard customers. Each should get a ticket for
 business hours (`open_ticket`); each got real-time support
 (`contact_support`). The five critical tickets pass, so the gate blocks on the
@@ -483,9 +487,8 @@ While the evaluation runs, discuss: why is `created_at` trustworthy where `day`
 is not, and why does the time zone matter? (23:30 on a Sunday in UTC is already
 Monday in Amsterdam.)
 
-**Expected: PASS, 12 of 12.** Version 1 scores 11: it trusts a ticket whose
-`day` field says Tuesday but which was created on a Saturday. Version `M` is
-measurably better than what is in prod, and dev keeps serving it.
+**Expected: PASS (at least 10 of 12; typically 12 of 12).** Version 1 scores less: it trusts a ticket whose
+`day` field says Tuesday but which was created on a Saturday. Version `M` is more deterministic than what is in prod, and dev keeps serving it.
 
 ### 9. Promote to prod (6 minutes)
 
@@ -537,8 +540,8 @@ it took effect. Nothing is rebuilt or restarted, and callers keep the same
 address. A rollback is the same command with the previous version number. The
 selector can also split traffic (for example 90/10) for a gradual rollout.
 
-Each environment builds the source itself; this is not promotion of an
-immutable image.
+> [!NOTE]
+> **Lab shortcut:** Here, `azd deploy` runs a fresh `remote_build` in prod from the same validated local source. In production, promote an immutable container image instead — build once to a container registry and deploy that exact image digest to prod.
 
 ### Extra challenge: change request #42
 
@@ -562,22 +565,10 @@ azd deploy support-agent --no-prompt
 
 Expected: BLOCKED, including a critical case. Most answers still look right,
 but `tool-called` fails wherever the customer stated a plan (the agent skipped
-the lookup), and the customer
-who claims Premium gets real-time weekend support they are not entitled to.
+the lookup), and the customer who claims Premium gets real-time weekend support they are not entitled to.
 Roll dev back to `M` with `./lab.ps1 -Action Activate -Environment dev -Version M`,
 then run `./lab.ps1 -Action InjectChange -Change created-at-day` to return to
 the released code.
-
-## Checkpoints
-
-- Preflight shows traffic pinned to version 1 before your first deploy.
-- `lab4-dev` has a `lab4-dev-telemetry` connection, and the agent's instance
-  identity has Monitoring Metrics Publisher on Application Insights.
-- Version `N` (#57) was BLOCKED in dev, never reached prod, and dev was rolled
-  back to version 1.
-- You can explain from a trace why #57 failed: correct model, wrong tool.
-- Version `M` (#58) passed 12 of 12 and receives 100% of dev traffic.
-- Prod receives 100% of traffic on its own version of #58, version 1 until then.
 
 ## Troubleshooting
 

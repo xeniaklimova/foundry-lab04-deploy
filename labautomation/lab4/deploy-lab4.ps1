@@ -9,7 +9,7 @@
        monitoring, telemetry connection for prod only, and roles.
     2. provision-lab4.ps1: deploys support-agent-dev and support-agent-prod version 1
        with azd and pins their traffic to version 1.
-    Requires Az PowerShell signed in to the target subscription (Connect-AzContext),
+    Requires Az PowerShell signed in to the target subscription (Connect-AzAccount),
     the Bicep CLI, and azd with the azure.ai.agents extension signed in to the same tenant.
 #>
 [CmdletBinding()]
@@ -29,9 +29,30 @@ if (-not $context -or $context.Subscription.Id -ne $SubscriptionId) {
 }
 $null = Get-AzResourceGroup -Name $ResourceGroupName -ErrorAction Stop
 
-Write-Host "Deploying the Lab 4 platform layer to '$ResourceGroupName'..."
-$deployment = New-AzResourceGroupDeployment -ResourceGroupName $ResourceGroupName -Name $DeploymentName `
-    -TemplateFile (Join-Path $PSScriptRoot 'infra/foundation.bicep') -TemplateParameterFile $ParametersFile
+$previousPath = $env:PATH
+$pathModified = $false
+if (-not (Get-Command bicep -ErrorAction Ignore)) {
+    $azBicepCandidates = @(
+        if ($env:USERPROFILE) { Join-Path $env:USERPROFILE '.azure\bin\bicep.exe' }
+        if ($HOME) { Join-Path $HOME '.azure/bin/bicep' }
+    )
+    $azBicep = $azBicepCandidates | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
+    if ($azBicep) {
+        $bicepDir = [IO.Path]::GetDirectoryName($azBicep)
+        $env:PATH = "$bicepDir$([IO.Path]::PathSeparator)$env:PATH"
+        $pathModified = $true
+    } else {
+        throw 'Bicep CLI was not found on PATH or in ~/.azure/bin. Install Bicep (https://aka.ms/bicep-install) or run "az bicep install", then rerun deploy-lab4.ps1.'
+    }
+}
+
+try {
+    Write-Host "Deploying the Lab 4 platform layer to '$ResourceGroupName'..."
+    $deployment = New-AzResourceGroupDeployment -ResourceGroupName $ResourceGroupName -Name $DeploymentName `
+        -TemplateFile (Join-Path $PSScriptRoot 'infra/foundation.bicep') -TemplateParameterFile $ParametersFile
+} finally {
+    if ($pathModified) { $env:PATH = $previousPath }
+}
 if ($deployment.ProvisioningState -ne 'Succeeded') { throw "Foundation deployment ended as $($deployment.ProvisioningState)." }
 
 $outputs = @{}
