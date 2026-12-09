@@ -1,52 +1,40 @@
 # yaml-language-server: $schema=https://raw.githubusercontent.com/Azure/azure-dev/main/schemas/v1.0/azure.yaml.json
-name: foundry-lab04-deploy
-infra:
-  provider: microsoft.foundry
+
 requiredVersions:
-  azd: '>=1.39.1'
-  extensions:
-    microsoft.foundry: '>=1.2.0'
-    azure.ai.agents: '>=1.2.0'
-    azure.ai.projects: '>=1.1.1'
-    azure.ai.evaluations: '>=1.0.0-beta.2'
-hooks:
-  predeploy:
-    shell: pwsh
-    run: |
-      $ErrorActionPreference = 'Stop'
-      $yaml = Get-Content -LiteralPath azure.yaml -Raw
-      if ($yaml -match 'raiPolicyName:\s*REPLACE_WITH_SELECTED_POLICY_ID') {
-        throw 'Stop: paste and verify the selected environment full RAI policy ID in azure.yaml before deploying. See Task 1.'
-      }
+    azd: '>=1.39.1'
+    extensions:
+        azure.ai.agents: '>=1.2.0'
+name: deploy-it-support
 services:
-  support-agent:
-    name: support-agent
-    description: Fictional support-routing advice only; no tickets are submitted.
-    host: azure.ai.agent
-    kind: hosted
-    language: python
-    project: src/support_agent
-    uses:
-      - ai-project
-    codeConfiguration:
-      dependencyResolution: remote_build
-      entryPoint: main.py
-      runtime: python_3_13
-    container:
-      resources:
-        cpu: "1"
-        memory: 2Gi
-    env:
-      AZURE_AI_MODEL_DEPLOYMENT_NAME: ${AZURE_AI_MODEL_DEPLOYMENT_NAME}
-      PYTHONNOUSERSITE: "1"
-    protocols:
-      - protocol: responses
-        version: 2.0.0
-    policies:
-      - type: rai_policy
-        # Literal full ID required: agents 1.2.0 does not interpolate this field.
-        raiPolicyName: REPLACE_WITH_SELECTED_POLICY_ID
-  ai-project:
-    host: azure.ai.project
-    monitoring:
-      enabled: false
+    ai-project:
+        host: azure.ai.project
+        endpoint: ${FOUNDRY_PROJECT_ENDPOINT}
+    support-agent:
+        project: src/support_agent
+        host: azure.ai.agent
+        language: python
+        uses:
+            - ai-project
+        env:
+            FOUNDRY_PROJECT_ENDPOINT: ${FOUNDRY_PROJECT_ENDPOINT}
+            AZURE_AI_MODEL_DEPLOYMENT_NAME: ${AZURE_AI_MODEL_DEPLOYMENT_NAME}
+            PYTHONNOUSERSITE: "1"
+        codeConfiguration:
+            dependencyResolution: remote_build
+            entryPoint: main.py
+            runtime: python_3_13
+        container:
+            resources:
+                cpu: "0.5"
+                memory: 1Gi
+        kind: hosted
+        name: ${FOUNDRY_AGENT_NAME}
+        protocols:
+            - protocol: responses
+              version: 2.0.0
+infra:
+    provider: microsoft.foundry
+hooks:
+    predeploy:
+        shell: pwsh
+        run: ./check-deploy.ps1
